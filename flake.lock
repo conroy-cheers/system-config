@@ -3863,6 +3863,7 @@
         "qmk": "qmk",
         "ragenix": "ragenix",
         "sigma-studio": "sigma-studio",
+        "solidcraft": "solidcraft",
         "spicetify-nix": "spicetify-nix",
         "steam-frame-nixos": "steam-frame-nixos",
         "stylix": "stylix",
@@ -4036,6 +4037,26 @@
       "original": {
         "owner": "thomashoneyman",
         "repo": "slimlock",
+        "type": "github"
+      }
+    },
+    "solidcraft": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796008553,
+        "narHash": "sha256-zcPunfRt0aXW++BximAU/Oq2nX8dNdQzU6YOyqTrRWs=",
+        "owner": "tangency-labs",
+        "repo": "solidcraft",
+        "rev": "3699dd2fafee9526b359af6bed19ac3ed03d01b1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tangency-labs",
+        "repo": "solidcraft",
         "type": "github"
       }
     },

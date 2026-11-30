@@ -32,7 +32,7 @@ let
     web_search = "disabled";
     model_catalog_json = deepseekCatalogFile;
   };
-  ccusagePackage = inputs.llm-agents.packages.${meta.system}.ccusage;
+  ccusagePackage = pkgs.flakePackages.llm-agents.ccusage;
   ccusageCodexHomes = map (setup: setup.codexHome) (
     builtins.attrValues (lib.filterAttrs (_: setup: setup.enable) config.programs.chatgpt.profiles)
   );
@@ -74,7 +74,7 @@ let
       ];
     };
   };
-  herdrPackage = inputs.llm-agents.packages.${meta.system}.herdr;
+  herdrPackage = pkgs.flakePackages.llm-agents.herdr;
   pklPackage = inputs.pkl-flake.packages.${meta.system}.default.overrideAttrs {
     nativeBuildInputs = lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [ pkgs.autoPatchelfHook ];
     buildInputs = lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
@@ -694,7 +694,7 @@ in
           tmux
           deepseekRefresh
           ccusage
-          inputs.llm-agents.packages.${meta.system}.antigravity-cli
+          pkgs.flakePackages.llm-agents.antigravity-cli
 
           ghidra
 
@@ -719,6 +719,7 @@ in
         (lib.optionals cfg.mechanical.enable [
           prusa-slicer
           freecad-wayland
+          pkgs.flakePackages.solidcraft.default
         ])
         (lib.optionals cfg.audio.enable [ ardour ])
         (lib.optionals cfg.jetbrains.enable [

@@ -24,7 +24,18 @@
     )
   ];
 
-  perSystem =
+  options.flakePackageProviders = lib.mkOption {
+    type = lib.types.lazyAttrsOf (lib.types.functionTo lib.types.unspecified);
+    default = { };
+    description = ''
+      Package providers for pkgs.flakePackages.<input>. Each function receives
+      the configured host package set and returns that input's package set.
+    '';
+  };
+
+  config.flakePackageProviders = import ./flake-packages.nix { inherit inputs; };
+
+  config.perSystem =
     {
       pkgs,
       system,
@@ -45,6 +56,9 @@
 
             # NOTE: overlays from flake inputs
             [
+              (final: _: {
+                flakePackages = lib.mapAttrs (_: provider: provider final) config.flakePackageProviders;
+              })
               inputs.nur.overlays.default
               inputs.neovim-nightly-overlay.overlays.default
               inputs.zig-overlay.overlays.default

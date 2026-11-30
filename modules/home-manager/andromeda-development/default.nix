@@ -180,7 +180,7 @@ let
       tool_timeout_sec = 60;
     };
   };
-  herdrPackage = inputs.llm-agents.packages.${meta.system}.herdr;
+  herdrPackage = pkgs.flakePackages.llm-agents.herdr;
   installHerdrCodexAndromedaIntegration = pkgs.writeShellScript "install-herdr-codex-andromeda-integration" ''
     export HOME=${lib.escapeShellArg config.home.homeDirectory}
     export CODEX_HOME=${lib.escapeShellArg codexAndromedaHome}

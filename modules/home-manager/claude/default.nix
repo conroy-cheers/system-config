@@ -241,7 +241,7 @@ in
               };
               package = mkOption {
                 type = types.package;
-                default = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
+                default = pkgs.flakePackages.llm-agents.claude-code;
                 description = "Unwrapped package providing bin/claude.";
               };
               finalPackage = mkOption {
@@ -284,7 +284,7 @@ in
                 enable = lib.mkEnableOption "a Claude desktop launcher for this profile";
                 package = mkOption {
                   type = types.package;
-                  default = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop;
+                  default = pkgs.flakePackages.llm-agents.claude-desktop;
                 };
                 command = mkOption {
                   type = types.strMatching "[a-zA-Z0-9][a-zA-Z0-9._-]*";
