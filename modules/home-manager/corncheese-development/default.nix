@@ -180,6 +180,16 @@ in
       };
     };
 
+    programs.opencode-profiles = {
+      enable = true;
+      profiles.deepseek.settings = {
+        model = "deepseek/deepseek-flash";
+        small_model = "deepseek/deepseek-flash";
+        enabled_providers = [ "deepseek" ];
+        provider.deepseek.options.apiKey = "{file:${config.age.secrets."corncheese.deepseek.key".path}}";
+      };
+    };
+
     programs.chatgpt.enable = true;
     programs.chatgpt.profiles.default = {
       settings = codexSettings;
