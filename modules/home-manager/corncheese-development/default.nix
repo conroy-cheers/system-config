@@ -694,6 +694,7 @@ in
           tmux
           deepseekRefresh
           ccusage
+          inputs.llm-agents.packages.${meta.system}.antigravity-cli
 
           ghidra
 
