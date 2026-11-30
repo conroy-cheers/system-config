@@ -428,11 +428,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795479451,
-        "narHash": "sha256-mOyjlMx4IcTDVEZx1CYDaXoTkg1d0nvDWE5uZOk4VQo=",
+        "lastModified": 1795511705,
+        "narHash": "sha256-hLPiZ4geezQ5tSyj43udzOwpof4n6arPwQmjidWOEWY=",
         "owner": "conroy-cheers",
         "repo": "codex-flake",
-        "rev": "68f9e41946b0d4ca2a0fda32792c309a523babfc",
+        "rev": "07e6915fbd087faba2b8f873edb786ae017462d2",
         "type": "github"
       },
       "original": {
