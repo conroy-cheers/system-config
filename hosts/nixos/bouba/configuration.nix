@@ -30,9 +30,9 @@ in
     qnnTrackingProfile = "handspotter";
     qnnHandspotterModel = toString (
       pkgs.requireFile {
-        name = "handspotter-iobt-step2-retained-temporal-integer.onnx";
-        sha256 = "2cecb7a116b4573f5180d707d00aae3a3a153c92adfcefabd4a33a590905635c";
-        message = "Import the shared Handspotter+IOBT checkpoint with nix-store --add-fixed sha256 handspotter-iobt-step2-retained-temporal-integer.onnx.";
+        name = "handspotter-iobt-multitask-r2-integer.onnx";
+        sha256 = "b84059196b5826a5549c5cc9acc6fcfd8588f6bc89fddf7c73ab5bdb772a34b6";
+        message = "Import the shared Handspotter+IOBT Round 2 checkpoint with nix-store --add-fixed sha256 handspotter-iobt-multitask-r2-integer.onnx.";
       }
     );
   };
