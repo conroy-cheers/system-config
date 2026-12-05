@@ -12,6 +12,7 @@ let
   kernelBuilder = inputs.nixpkgs.legacyPackages.x86_64-linux.pkgsCross.aarch64-multiplatform;
   frameKernel = kernelBuilder.callPackage (inputs.steam-frame-nixos + "/pkgs/valve/kernel") {
     enableDSPRemoteproc = true;
+    steam-frame-dsp-remoteproc = inputs.steam-frame-nixos.inputs.deckard-hexagon.lib.remoteproc;
     kernelPatches = [ ];
   };
 in
@@ -26,15 +27,29 @@ in
   networking.hostName = "bouba";
   hardware.steam-frame.dsp.rust = {
     enable = true;
-    profile = "qnn";
-    qnnTrackingProfile = "detv81";
-    qnnDetv81Model = toString (pkgs.requireFile {
-      name = "detv81-bouba-20261123-blend-overlap-50-integer.onnx";
-      sha256 = "621dc87486f837f8ab29415cc7a1cb9c073fa54c57c5befddc4dc1672ac49fbf";
-      message = "Import the reviewed Bouba DETV81 checkpoint with nix-store --add-fixed sha256 detv81-bouba-20261123-blend-overlap-50-integer.onnx.";
-    });
+    qnnTrackingProfile = "handspotter";
+    qnnHandspotterModel = toString (
+      pkgs.requireFile {
+        name = "handspotter-iobt-step2-retained-temporal-integer.onnx";
+        sha256 = "2cecb7a116b4573f5180d707d00aae3a3a153c92adfcefabd4a33a590905635c";
+        message = "Import the shared Handspotter+IOBT checkpoint with nix-store --add-fixed sha256 handspotter-iobt-step2-retained-temporal-integer.onnx.";
+      }
+    );
   };
-  hardware.steam-frame.handTracking.enable = true;
+  hardware.steam-frame.handTracking = {
+    enable = true;
+    body = {
+      enable = true;
+      temporalModel = toString (
+        pkgs.requireFile {
+          name = "iobt-v81-temporal.onnx";
+          sha256 = "7b409e25379ac2299dc33c06906c5c3f2f7c54b7afc0bba628018a0907a5f8a5";
+          message = "Import the recovered V81 temporal ONNX with nix-store --add-fixed sha256 iobt-v81-temporal.onnx.";
+        }
+      );
+      interval = 2;
+    };
+  };
   boot.kernelPackages = lib.mkForce (kernelBuilder.linuxPackagesFor frameKernel);
   time.timeZone = "Australia/Melbourne";
   determinate.enable = false;
