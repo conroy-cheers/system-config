@@ -30,9 +30,9 @@ in
     qnnTrackingProfile = "handspotter";
     qnnHandspotterModel = toString (
       pkgs.requireFile {
-        name = "handspotter-iobt-multitask-r2-integer.onnx";
-        sha256 = "b84059196b5826a5549c5cc9acc6fcfd8588f6bc89fddf7c73ab5bdb772a34b6";
-        message = "Import the shared Handspotter+IOBT Round 2 checkpoint with nix-store --add-fixed sha256 handspotter-iobt-multitask-r2-integer.onnx.";
+        name = "handspotter-iobt-multitask-r3-integer.onnx";
+        sha256 = "df730e40bdd1c8edebeda1454cc68735f6485784a61c1ea071114b6f62063f33";
+        message = "Import the shared Handspotter+IOBT Round 3 B.2 checkpoint with nix-store --add-fixed sha256 handspotter-iobt-multitask-r3-integer.onnx.";
       }
     );
   };
@@ -42,9 +42,9 @@ in
       enable = true;
       temporalModel = toString (
         pkgs.requireFile {
-          name = "iobt-v81-temporal.onnx";
-          sha256 = "7b409e25379ac2299dc33c06906c5c3f2f7c54b7afc0bba628018a0907a5f8a5";
-          message = "Import the recovered V81 temporal ONNX with nix-store --add-fixed sha256 iobt-v81-temporal.onnx.";
+          name = "frame-iobt-temporal-wrist-r3.onnx";
+          sha256 = "96f2892b3ef10823a3d9057408795b87232f6e08f63757a45b5500d9a58cbc5e";
+          message = "Import the Round 3 wrist-conditioned temporal ONNX with nix-store --add-fixed sha256 frame-iobt-temporal-wrist-r3.onnx.";
         }
       );
       interval = 2;
