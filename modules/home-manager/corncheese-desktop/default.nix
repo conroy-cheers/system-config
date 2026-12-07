@@ -31,9 +31,14 @@
         };
       };
 
-      home.packages = with pkgs; [
-        slack
-      ];
+      home.packages =
+        with pkgs;
+        [
+          slack
+        ]
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+          waypipe
+        ];
 
       programs.obsidian = {
         enable = true;
