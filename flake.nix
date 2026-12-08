@@ -387,6 +387,12 @@
       flake = false;
     };
 
+    # nixpkgs dropped the Astal ecosystem (2026-09-18); use upstream's flake.
+    astal = {
+      url = "github:aylur/astal";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     colorshell = {
       url = "github:retrozinndev/colorshell";
       inputs.nixpkgs.follows = "nixpkgs";

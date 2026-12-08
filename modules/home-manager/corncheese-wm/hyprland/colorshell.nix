@@ -9,13 +9,15 @@ let
   cfg = config.corncheese.wm;
   colorshellEnabled = lib.attrByPath [ "programs" "colorshell" "enable" ] false config;
   themeDetails = config.corncheese.theming.themeDetails;
+  astalPackages = inputs.astal.packages.${pkgs.stdenv.hostPlatform.system};
   colorshellPackage =
-    (inputs.colorshell.packages.${pkgs.stdenv.hostPlatform.system}.colorshell.override (args: {
+    (inputs.colorshell.packages.${pkgs.stdenv.hostPlatform.system}.colorshell.override (_: {
       pywal = pkgs.pywal16;
-      # Patch Colorshell's own Astal dependency; a consumer pkgs overlay does
-      # not change the package exported by the Colorshell flake.
-      astal = args.astal // {
-        hyprland = args.astal.hyprland.overrideAttrs (old: {
+      # nixpkgs no longer packages Astal, so take it from the upstream flake.
+      # Patch it here; a consumer pkgs overlay does not change the package
+      # exported by the Colorshell flake.
+      astal = astalPackages // {
+        hyprland = astalPackages.hyprland.overrideAttrs (old: {
           patches = (old.patches or [ ]) ++ [ ./astal-hyprland-workspace-address.patch ];
         });
       };

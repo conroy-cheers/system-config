@@ -738,11 +738,9 @@ in
             "com.github.catppuccin.jetbrains"
             "nix-idea"
           ])
-          (inputs.nix-jetbrains-plugins.lib.buildIdeWithPlugins pkgs "clion" [
-            "com.intellij.plugins.vscodekeymap"
-            "com.github.catppuccin.jetbrains"
-            "nix-idea"
-          ])
+          # CLion dropped while nixpkgs ships 2026.2.4.1, which is marked insecure
+          # (CVE-2026-111497, CVE-2026-114938; NixOS/nixpkgs#590447). Restore
+          # once nixpkgs has 2026.3.0.2 or later.
           (inputs.nix-jetbrains-plugins.lib.buildIdeWithPlugins pkgs "rust-rover" [
             "com.intellij.plugins.vscodekeymap"
             "com.github.catppuccin.jetbrains"

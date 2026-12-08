@@ -9,6 +9,14 @@
   which,
 }:
 
+let
+  # nixpkgs flags gtk2 for removal before NixOS 27.05 (NixOS/nixpkgs#410814).
+  # Only the faust jack-gtk design tool needs it; acknowledge that here rather
+  # than allowing broken gtk2 globally. TODO: port the design tool to jack-qt.
+  gtk2' = gtk2.overrideAttrs (old: {
+    meta = removeAttrs old.meta [ "problems" ];
+  });
+in
 stdenv.mkDerivation {
   pname = "silakka54-sound";
   version = "1";
@@ -21,7 +29,7 @@ stdenv.mkDerivation {
     which
   ];
   buildInputs = [
-    gtk2
+    gtk2'
     libjack2
   ];
 
