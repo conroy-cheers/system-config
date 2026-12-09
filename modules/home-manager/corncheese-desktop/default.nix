@@ -46,16 +46,11 @@
 
       programs.neovide = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
         enable = true;
-        package = pkgs.neovide.overrideAttrs (old: {
-          # Neovim 0.13 adds optional fields to API parameter metadata.
-          # Backport the upstream parser fix until the next Neovide release.
-          patches = (old.patches or [ ]) ++ [
-            (pkgs.fetchurl {
-              url = "https://github.com/neovide/neovide/commit/7af518d72c33907b57d3a6c54c67969857a13871.patch";
-              hash = "sha256-cW/6J/Cv8SAZxUszMdSbI94YYYa18cGxScGBS0vGQfw=";
-            })
-          ];
-        });
+        # Our pkgs carry neovim-nightly, which neovide only uses for its test suite
+        # (nativeCheckInputs); that forces a local rebuild whose tests hang against
+        # nightly. The runtime neovim comes from `neovim-bin` below, so take the
+        # cached upstream build instead.
+        package = inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.neovide;
         settings = {
           fork = false;
           frame = "full";

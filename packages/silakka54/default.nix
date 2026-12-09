@@ -17,9 +17,11 @@
 
 let
   firmwareQmk = qmk.override {
-    gcc-arm-embedded = gcc-arm-embedded.overrideAttrs (oldAttrs: {
-      # Preserve segment order so relocated writable data remains writable.
-      preFixup = lib.replaceStrings [ "patchelf --" ] [ "patchelf --no-sort --" ] oldAttrs.preFixup;
+    gcc-arm-embedded = gcc-arm-embedded.overrideAttrs {
+      # Guard against a toolchain that patchelf leaves unrunnable. 15.2 needed
+      # `patchelf --no-sort` to keep relocated writable data writable; on 15.3
+      # that flag overlaps PT_INTERP with PT_DYNAMIC and every binary
+      # segfaults, while the default (sorted) layout is correct.
       doInstallCheck = true;
       installCheckPhase = ''
         runHook preInstallCheck
@@ -28,7 +30,7 @@ let
         $out/bin/arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -c check.c -o check.o
         runHook postInstallCheck
       '';
-    });
+    };
   };
   silakkaRev = "75d168c5eaea4bdb635313a8fbcdd6d7009b212f";
   configuration = builtins.fromJSON (builtins.readFile ./configuration.json);

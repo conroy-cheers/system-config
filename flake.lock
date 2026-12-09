@@ -4779,11 +4779,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1792993795,
-        "narHash": "sha256-qStgcS/H+VmSEtUD5090ZK2TzxT7Kcpli+8U1Yv23R8=",
+        "lastModified": 1796457160,
+        "narHash": "sha256-lemE0qHbhp/Z7b3sCMU5fKY9cllTRbqCbXxP0Ul53Sc=",
         "owner": "ataraxy-labs",
         "repo": "weave",
-        "rev": "23e30e34c6c41acee3fe12573af3041554701c17",
+        "rev": "1984834f872a943c37a06f1bfeb6aff26302e8d1",
         "type": "github"
       },
       "original": {

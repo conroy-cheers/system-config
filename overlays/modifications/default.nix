@@ -31,13 +31,26 @@ final: prev: {
     '';
   });
 
-  udiskie = prev.udiskie.overrideAttrs (oldAttrs: {
-    postPatch = (oldAttrs.postPatch or "") + ''
-      # Keyring IDs are binary data; .value truncates them at the first NUL.
-      substituteInPlace udiskie/keyutils.py \
-        --replace-fail 'return buffer.value' 'return buffer.raw[:ret]'
-    '';
-  });
+  libfabric = prev.libfabric.overrideAttrs (
+    oldAttrs:
+    let
+      inherit (final) cudaPackages;
+      # CUDA 12.x ships crt/host_config.h (included by cuda_runtime.h) in
+      # cuda_nvcc; nixpkgs' libfabric only adds cuda_cudart, which carries it
+      # via cuda_crt on newer CUDA. Without it, configure fails to find
+      # cuda_runtime.h on our pinned cudaPackages_12_8.
+      needsCrtHeaders =
+        (prev.config.cudaSupport or false) && !(cudaPackages.cuda_crt.meta.available or false);
+    in
+    prev.lib.optionalAttrs needsCrtHeaders {
+      env = (oldAttrs.env or { }) // {
+        NIX_CFLAGS_COMPILE = toString [
+          (oldAttrs.env.NIX_CFLAGS_COMPILE or "")
+          "-isystem ${prev.lib.getInclude cudaPackages.cuda_nvcc}/include"
+        ];
+      };
+    }
+  );
 
   pywal16 = prev.pywal16.overrideAttrs (oldAttrs: {
     # The Python wrapper hook now preserves array argument boundaries.
@@ -135,12 +148,6 @@ final: prev: {
 
   prismlauncher = prev.prismlauncher.overrideAttrs (oldAttrs: {
     patches = (oldAttrs.patches or [ ]) ++ [ ./offline-mode-prism-launcher.diff ];
-  });
-
-  git-spice = prev.git-spice.overrideAttrs (oldAttrs: {
-    # Route PR base-branch updates through the REST API; GitHub's GraphQL
-    # updatePullRequest mutation intermittently 502s when changing the base.
-    patches = (oldAttrs.patches or [ ]) ++ [ ./git-spice-rest-base.diff ];
   });
 
 }

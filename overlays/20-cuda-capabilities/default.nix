@@ -58,6 +58,19 @@ lib.optionalAttrs hasCustomCudaCapabilities {
     };
 
     nccl = (baseCudaPackages.nccl.override { inherit cuda_cudart; }).overrideAttrs (oldAttrs: {
+      # GitHub fills `describe-name` in bindings/nccl4py/.git_archival.txt from
+      # the nearest tag, which drifts as upstream tags new nccl4py releases
+      # (2.32.7-1 now says nccl4py-v0.7.0-6), breaking nixpkgs' pinned hash.
+      # Drop the line entirely so the archive stays stable; only nccl4py's
+      # setuptools-scm reads it, not the C library build.
+      src = oldAttrs.src.overrideAttrs (srcOld: {
+        postFetch = (srcOld.postFetch or "") + ''
+          if [ -f "$out/bindings/nccl4py/.git_archival.txt" ]; then
+            sed -i '/^describe-name:/d' "$out/bindings/nccl4py/.git_archival.txt"
+          fi
+        '';
+        outputHash = "sha256-p1vCnSZyDDjNQVALGqJs1b6diPhMdvODdmyXu20Z1EE=";
+      });
       makeFlags = builtins.map (
         flag: if lib.hasPrefix "NVCC_GENCODE=" flag then "NVCC_GENCODE=${ncclGencode}" else flag
       ) (oldAttrs.makeFlags or [ ]);

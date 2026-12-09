@@ -75,6 +75,16 @@ let
     };
   };
   herdrPackage = pkgs.flakePackages.llm-agents.herdr;
+  # nixpkgs' cargo hook now makes -sys crates use system libraries
+  # (AWS_LC_SYS_USE_SYSTEM, LIBGIT2_NO_VENDOR, LIBZ_SYS_STATIC=0); weave's flake only
+  # provides openssl.
+  weavePackage = inputs.weave.packages.${meta.system}.default.overrideAttrs (oldAttrs: {
+    buildInputs = (oldAttrs.buildInputs or [ ]) ++ [
+      pkgs.aws-lc
+      pkgs.libgit2
+      pkgs.zlib
+    ];
+  });
   pklPackage = inputs.pkl-flake.packages.${meta.system}.default.overrideAttrs {
     nativeBuildInputs = lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [ pkgs.autoPatchelfHook ];
     buildInputs = lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
@@ -693,8 +703,7 @@ in
           nix-output-monitor
 
           # Git
-          git-spice
-          inputs.weave.packages.${meta.system}.default
+          weavePackage
 
           meld # Visual diff tool
           pklPackage
@@ -779,7 +788,7 @@ in
           tool = "meld";
           weave = {
             name = "Entity-level semantic merge";
-            driver = "${inputs.weave.packages.${meta.system}.default}/bin/weave-driver %O %A %B %L %P";
+            driver = "${weavePackage}/bin/weave-driver %O %A %B %L %P";
           };
         };
         mergetool.meld.cmd = ''meld "$LOCAL" "$BASE" "$REMOTE" --output "$MERGED"'';
