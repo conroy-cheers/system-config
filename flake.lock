@@ -535,11 +535,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796688536,
-        "narHash": "sha256-wdXu7Ml4XglD+bqeHX/FMkwlB0FhH2FPw65R0d3C3+s=",
+        "lastModified": 1797082541,
+        "narHash": "sha256-iiEdrBDuCcMUXqSGuptFFTVL3KOSuXkLv++Ccn1Uf4o=",
         "owner": "conroy-cheers",
         "repo": "corncheese-server-config",
-        "rev": "66c19a6567c1e7025a57b3b47a747304a45ba422",
+        "rev": "af0d64d59b62129e729c6913631a152d839e8a60",
         "type": "github"
       },
       "original": {
@@ -4855,11 +4855,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795441626,
-        "narHash": "sha256-no1oKvf8ZrjdRpYoCMGHsZzD3ix9sNhsGY50pbT3J/g=",
+        "lastModified": 1797082539,
+        "narHash": "sha256-0MFoQwFHVnG0UqSGjYkRjHV4Asrl/Tz2mjhoLjjU1DM=",
         "owner": "conroy-cheers",
         "repo": "wotbox",
-        "rev": "77f91568db8c6cca3a95e7d3ca3d90bf2cff6001",
+        "rev": "cdad90c62283a5da9a55adb001bc609a837c47fd",
         "type": "github"
       },
       "original": {
