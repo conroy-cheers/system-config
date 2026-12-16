@@ -76,4 +76,8 @@
       identity = "conroy-home";
     };
   };
+  iphone = {
+    address = "10.42.42.12";
+    ssh = null;
+  };
 }
