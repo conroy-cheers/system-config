@@ -27,24 +27,35 @@ in
   networking.hostName = "bouba";
   hardware.steam-frame.dsp.rust = {
     enable = true;
-    qnnTrackingProfile = "handspotter";
-    qnnHandspotterModel = toString (
-      pkgs.requireFile {
-        name = "handspotter-iobt-multitask-r3-integer.onnx";
-        sha256 = "df730e40bdd1c8edebeda1454cc68735f6485784a61c1ea071114b6f62063f33";
-        message = "Import the shared Handspotter+IOBT Round 3 B.2 checkpoint with nix-store --add-fixed sha256 handspotter-iobt-multitask-r3-integer.onnx.";
-      }
-    );
+    qnnTrackingProfile = "unified";
   };
   hardware.steam-frame.handTracking = {
     enable = true;
+    allowControllers = true;
+    rawElbows = true;
+    lendCameraBuffers = true;
     body = {
       enable = true;
+      useRustService = true;
       temporalModel = toString (
         pkgs.requireFile {
-          name = "frame-iobt-temporal-wrist-r3.onnx";
-          sha256 = "96f2892b3ef10823a3d9057408795b87232f6e08f63757a45b5500d9a58cbc5e";
-          message = "Import the Round 3 wrist-conditioned temporal ONNX with nix-store --add-fixed sha256 frame-iobt-temporal-wrist-r3.onnx.";
+          name = "iobt-2l-w4g-temporal-wrist.onnx";
+          sha256 = "5fc4618ace9a7b561fd2ea2e391a64ffce29f17b51f9de98a8067b08a5c76ff7";
+          message = "Import the Phase B 3020-col wrist-conditioned temporal ONNX with nix-store --add-fixed sha256 iobt-2l-w4g-temporal-wrist.onnx.";
+        }
+      );
+      fbsModel = toString (
+        pkgs.requireFile {
+          name = "generative_legs_iobt.onnx";
+          sha256 = "7e0d505954947cc2f4ad0cf16d839c636ab281cbcf5f57db1ea4050ed0518659";
+          message = "Import the recovered Quest 3 FBS generative legs ONNX with nix-store --add-fixed sha256 generative_legs_iobt.onnx.";
+        }
+      );
+      fbsContract = toString (
+        pkgs.requireFile {
+          name = "generative_legs_iobt-contract.json";
+          sha256 = "12d2671821f2c3e552aea1214b9eb7bf8ab13cfe926e31da58a4ebbbbb234444";
+          message = "Import the recovered Quest 3 FBS contract JSON with nix-store --add-fixed sha256 generative_legs_iobt-contract.json.";
         }
       );
       interval = 2;
