@@ -248,14 +248,19 @@ in
 
   services.btrbk.instances.wotbox = {
     onCalendar = "hourly";
-    snapshotOnly = true;
+    # Not snapshotOnly: `btrbk snapshot` skips deletion, so retention never
+    # applies. With no targets configured, `btrbk run` only snapshots + prunes.
+    snapshotOnly = false;
     settings = {
       timestamp_format = "long";
       snapshot_preserve_min = "48h";
       snapshot_preserve = "14d 8w 6m";
-      volume."/var/lib" = {
-        snapshot_dir = ".wotbox-snapshots";
-        subvolume.wotbox = { };
+      # Must be a real subvolume mount: /var/lib is an impermanence bind of a
+      # directory inside the persist subvolume, which btrbk mistakes for the
+      # btrfs top level, so it never matched (and so never pruned) snapshots.
+      volume."/persist" = {
+        snapshot_dir = "var/lib/.wotbox-snapshots";
+        subvolume."var/lib/wotbox" = { };
       };
     };
   };
