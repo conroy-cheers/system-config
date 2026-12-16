@@ -1,4 +1,4 @@
-{ config, ... }:
+{ config, lib, ... }:
 let
   topology = config.corncheese-server._meta.topology;
   wotboxPath = "/media/music/wotbox";
@@ -9,6 +9,35 @@ let
   };
 in
 {
+  # Keep Matrix discovery intact. Only the three static site files are
+  # linked into the existing document root on sleet. Switching the profile
+  # updates them together without restarting nginx.
+  systemd.tmpfiles.rules = lib.mkIf config.corncheese-server.matrix.enable (
+    map (file: "L /var/lib/matrix-static/${file} - - - - /nix/var/nix/profiles/corncheese-web/${file}")
+      [
+        "index.html"
+        "sim_app.js"
+        "sim_app_bg.wasm"
+      ]
+  );
+
+  corncheese-server._meta.ingress.routes.corncheese-sim = {
+    host = "corncheese.org";
+    rule = "Host(`corncheese.org`) && (Path(`/`) || Path(`/index.html`) || Path(`/sim_app.js`) || Path(`/sim_app_bg.wasm`))";
+    backend.url = "http://${topology.hostAddress "sleet"}:8009";
+    auth.mode = "public";
+    # Store paths use normalized mtimes and these URLs have no content hash.
+    responseHeaders = {
+      Cache-Control = "no-store";
+      X-Content-Type-Options = "nosniff";
+    };
+    extraMiddlewares = [ "corncheese-compress" ];
+  };
+
+  services.traefik.dynamicConfigOptions.http.middlewares.corncheese-compress =
+    lib.mkIf topology.isIngressHost
+      { compress.minResponseBodyBytes = 1024; };
+
   corncheese-server._meta.services = {
     icloud-mail-mcp = {
       endpoint = endpointFor "icloud-mail-mcp" 8781;
