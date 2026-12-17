@@ -22,15 +22,6 @@ final: prev: {
     nix-output-monitor = final.nix-output-monitor;
   };
 
-  ceph = prev.ceph.overrideAttrs (oldAttrs: {
-    postPatch = (oldAttrs.postPatch or "") + ''
-      # Both QAT autogen.sh scripts have license headers before their shebangs.
-      substituteInPlace cmake/modules/BuildQAT{,zip}.cmake \
-        --replace-fail 'CONFIGURE_COMMAND ./autogen.sh' \
-          'CONFIGURE_COMMAND ${prev.runtimeShell} ./autogen.sh'
-    '';
-  });
-
   libfabric = prev.libfabric.overrideAttrs (
     oldAttrs:
     let
@@ -55,11 +46,6 @@ final: prev: {
   pywal16 = prev.pywal16.overrideAttrs (oldAttrs: {
     # The Python wrapper hook now preserves array argument boundaries.
     makeWrapperArgs = prev.lib.concatMap (prev.lib.splitString " ") oldAttrs.makeWrapperArgs;
-  });
-
-  audacity = prev.audacity.overrideAttrs (oldAttrs: {
-    # Avoid a collision with Qt 6.12's generated QML validation Type.
-    patches = (oldAttrs.patches or [ ]) ++ [ ./audacity-extension-type.patch ];
   });
 
   klipper-firmware = prev.klipper-firmware.overrideAttrs (oldAttrs: {
