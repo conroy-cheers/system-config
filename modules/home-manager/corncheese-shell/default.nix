@@ -100,6 +100,27 @@ let
     + (oldAttrs.preFixup or "");
   });
 
+  tinymuxContractTest = pkgs.runCommand "tinymux_contract.py" { } ''
+    substitute ${inputs.tinymux}/tests/spec/tinymux_contract.py "$out" \
+      --replace-fail \
+        $'            session.wait_for_after(b"TINYMUX_E2E_COMMAND_COMPLETED", submitted_start, timeout=10.0)\n\n            session.write(b"\\x04")' \
+        $'            session.wait_for_after(b"TINYMUX_E2E_COMMAND_COMPLETED", submitted_start, timeout=10.0)\n            after_completed = len(session.output)\n            session.wait_for_after(b"E2E_PROMPT>", after_completed, timeout=10.0)\n            session.drain_until_idle(idle=0.2, timeout=5.0)\n\n            session.write(b"\\x04")'
+  '';
+
+  tinymuxPackage = (pkgs.callPackage "${inputs.tinymux}/package.nix" { }).overrideAttrs (oldAttrs: {
+    # Wait for Fish 4.9.3 to return to E2E_PROMPT> before sending Ctrl-D.
+    checkPhase =
+      let
+        origScript = "${builtins.path {
+          path = inputs.tinymux + "/tests/spec/tinymux_contract.py";
+          name = "tinymux_contract.py";
+        }}";
+        patched = builtins.replaceStrings [ origScript ] [ "${tinymuxContractTest}" ] oldAttrs.checkPhase;
+      in
+      assert patched != oldAttrs.checkPhase;
+      patched;
+  });
+
   inherit (lib)
     mkEnableOption
     mkOption
@@ -243,6 +264,7 @@ in
       };
       programs.tinymux = {
         enable = lib.mkDefault true;
+        package = lib.mkDefault tinymuxPackage;
         session = {
           enable = lib.mkDefault (builtins.elem "fish" cfg.shells);
           shells = lib.mkDefault [ "fish" ];
