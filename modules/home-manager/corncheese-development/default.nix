@@ -74,7 +74,6 @@ let
       ];
     };
   };
-  herdrPackage = pkgs.flakePackages.llm-agents.herdr;
   # nixpkgs' cargo hook now makes -sys crates use system libraries
   # (AWS_LC_SYS_USE_SYSTEM, LIBGIT2_NO_VENDOR, LIBZ_SYS_STATIC=0); weave's flake only
   # provides openssl.
@@ -175,18 +174,27 @@ in
 
     programs.herdr = {
       enable = true;
-      package = herdrPackage;
+      package = pkgs.flakePackages.llm-agents.herdr;
       settings = {
         onboarding = false;
         ui.agent_panel_sort = "spaces";
         experimental.kitty_graphics = true;
+      };
+      core = {
+        enable = true;
+        package = pkgs.flakePackages.llm-agents.herdr-core;
+      };
+      desktop = {
+        enable = true;
+        package = pkgs.flakePackages.llm-agents.herdr-app;
+        mutableSettings = true;
       };
     };
     programs.claude = {
       enable = true;
       profiles.default = {
         extraArgs = [ "--dangerously-skip-permissions" ];
-        activationScript = "${lib.getExe herdrPackage} integration install claude";
+        activationScript = "${lib.getExe config.programs.herdr.package} integration install claude";
       };
     };
 
@@ -224,7 +232,7 @@ in
         (
           export HOME=${lib.escapeShellArg config.home.homeDirectory}
           export CODEX_HOME=${lib.escapeShellArg codexHome}
-          ${lib.getExe herdrPackage} integration install codex
+          ${lib.getExe config.programs.herdr.package} integration install codex
         )
       '';
       desktop.webviewPort = 5175;

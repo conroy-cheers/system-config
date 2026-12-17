@@ -180,12 +180,11 @@ let
       tool_timeout_sec = 60;
     };
   };
-  herdrPackage = pkgs.flakePackages.llm-agents.herdr;
   installHerdrCodexAndromedaIntegration = pkgs.writeShellScript "install-herdr-codex-andromeda-integration" ''
     export HOME=${lib.escapeShellArg config.home.homeDirectory}
     export CODEX_HOME=${lib.escapeShellArg codexAndromedaHome}
 
-    ${lib.getExe herdrPackage} integration install codex
+    ${lib.getExe config.programs.herdr.package} integration install codex
   '';
   abiUser = "abi";
   abiAliases = {
@@ -360,7 +359,7 @@ in
       profiles.andromeda = {
         settings = claudeSettings;
         extraArgs = [ "--dangerously-skip-permissions" ];
-        activationScript = "${lib.getExe herdrPackage} integration install claude";
+        activationScript = "${lib.getExe config.programs.herdr.package} integration install claude";
         desktop.name = "Claude Andromeda";
       };
     };
