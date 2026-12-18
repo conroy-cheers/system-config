@@ -4546,11 +4546,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1794889066,
-        "narHash": "sha256-/ZklT9jF/E4nk1l+bme4vJ4RuGnXV5AWZ12+cST6LmQ=",
+        "lastModified": 1797590310,
+        "narHash": "sha256-TLjvyQppa/J/6c5rc3iCxPf/lepnWC9MngfXRnXY9ys=",
         "owner": "conroy-cheers",
         "repo": "tinymux",
-        "rev": "2d7947ec39c1e2cad2904b012bdf0b6208cbaea4",
+        "rev": "22aa2e12b781b08aae08f47a1efbd8b50d2f0810",
         "type": "github"
       },
       "original": {
