@@ -67,7 +67,8 @@ in
           gpu-screen-recorder-gtk
         ];
 
-        hardware.graphics = {
+        hardware.graphics = lib.mkIf pkgs.stdenv.hostPlatform.isx86_64 {
+          # Allow platform modules such as Gravity to supply their own Mesa.
           package = hypr-pkgs.mesa;
           package32 = hypr-pkgs.pkgsi686Linux.mesa;
         };

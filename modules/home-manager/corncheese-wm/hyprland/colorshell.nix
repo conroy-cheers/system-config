@@ -3,6 +3,7 @@
   pkgs,
   lib,
   config,
+  osConfig,
   ...
 }:
 let
@@ -24,7 +25,12 @@ let
     })).overrideAttrs
       (oldAttrs: {
         src = oldAttrs.src.overrideAttrs (oldSrc: {
-          patches = (oldSrc.patches or [ ]) ++ [ ./colorshell-first-run-write.patch ];
+          patches =
+            (oldSrc.patches or [ ])
+            ++ [ ./colorshell-first-run-write.patch ]
+            ++ lib.optional (builtins.elem "appledrm.show_notch=1" (
+              osConfig.boot.kernelParams or [ ]
+            )) ./colorshell-notch.patch;
           # The launcher now sets LD_PRELOAD on the command instead of exporting
           # it. Patch the library path independently of that shell syntax.
           postPatch = ''

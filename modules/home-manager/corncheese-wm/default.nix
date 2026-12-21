@@ -30,6 +30,7 @@ in
         pkgs
         lib
         config
+        osConfig
         ;
     })
     (import ./hyprland/env.nix { inherit pkgs lib config; })

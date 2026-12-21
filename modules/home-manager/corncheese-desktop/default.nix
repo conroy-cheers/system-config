@@ -33,9 +33,7 @@
 
       home.packages =
         with pkgs;
-        [
-          slack
-        ]
+        lib.optional (lib.meta.availableOn stdenv.hostPlatform slack) slack
         ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
           waypipe
         ];
@@ -43,6 +41,23 @@
       programs.obsidian = {
         enable = true;
       };
+
+      xdg.desktopEntries.slack =
+        lib.mkIf
+          (
+            pkgs.stdenv.hostPlatform.isLinux
+            && config.corncheese.desktop.chromium.enable
+            && !lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.slack
+          )
+          {
+            name = "Slack";
+            exec = "chromium --app=https://app.slack.com/client";
+            icon = "internet-chat";
+            categories = [
+              "Network"
+              "InstantMessaging"
+            ];
+          };
 
       programs.neovide = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
         enable = true;

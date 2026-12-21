@@ -1,0 +1,40 @@
+--- a/src/window/bar/index.tsx
++++ b/src/window/bar/index.tsx
+@@ -9,12 +9,14 @@
+ import Windows from "..";
+
+
+-export const Bar = Windows.forMonitors(() => {
++export const Bar = Windows.forMonitors((monitor) => {
++    const notched = monitor.get_connector() === "eDP-1";
++    // 64 panel pixels at 4/3 scale. Keep the camera area clear even with long titles.
+     const widgetSpacing = 4;
+
+     return <Astal.Window namespace={"top-bar"} layer={Astal.Layer.TOP}
+       anchor={Astal.WindowAnchor.TOP | Astal.WindowAnchor.LEFT | Astal.WindowAnchor.RIGHT}
+-      exclusivity={Astal.Exclusivity.EXCLUSIVE} heightRequest={46} canFocus={false}>
++      exclusivity={Astal.Exclusivity.EXCLUSIVE} heightRequest={notched ? 48 : 46} canFocus={false}>
+
+         <Gtk.Box class={"bar-container"}>
+             <Gtk.CenterBox class={"bar-centerbox"} hexpand>
+@@ -27,15 +29,18 @@
+                     <FocusedClient />
+                 </Gtk.Box>
+                 <Gtk.Box class={"widgets-center"}
++                  opacity={notched ? 0 : 1} widthRequest={notched ? 320 : -1}
+                   spacing={widgetSpacing} halign={Gtk.Align.CENTER}
+                   $type="center">
+
+-                    <Clock />
+-                    <Media />
++                    {!notched && <Clock />}
++                    {!notched && <Media />}
+                 </Gtk.Box>
+                 <Gtk.Box class={"widgets-right"}
+                   spacing={widgetSpacing} halign={Gtk.Align.END}
+                   $type="end">
++                    {notched && <Media />}
++                    {notched && <Clock />}
+                     <Tray />
+                     <Status />
+                 </Gtk.Box>
