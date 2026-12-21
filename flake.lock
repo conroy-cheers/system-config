@@ -1839,6 +1839,27 @@
         "type": "github"
       }
     },
+    "gravity-nix": {
+      "inputs": {
+        "flake-compat": [],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797740055,
+        "narHash": "sha256-3bAEI+zEFapUyPQ4c9LJzLhO9P1waXqHZHlebMZ+TmA=",
+        "owner": "Youwes09",
+        "repo": "gravity-nix",
+        "rev": "fe26880e3e3e4d69740cb8f2093fa5b45ba62a40",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Youwes09",
+        "repo": "gravity-nix",
+        "type": "github"
+      }
+    },
     "hardware": {
       "inputs": {
         "nixpkgs": "nixpkgs_6"
@@ -3847,6 +3868,7 @@
         "flake-compat": "flake-compat_11",
         "flake-parts": "flake-parts_7",
         "ghostty": "ghostty",
+        "gravity-nix": "gravity-nix",
         "hardware": "hardware",
         "home-manager": "home-manager_2",
         "homebrew-cask": "homebrew-cask",

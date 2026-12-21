@@ -1,0 +1,89 @@
+{
+  inputs,
+  lib,
+  pkgs,
+  ...
+}:
+{
+  imports = [
+    ./hardware-configuration.nix
+    ./keyboard.nix
+  ];
+  corncheese.theming = {
+    enable = true;
+    theme = "catppuccin";
+  };
+  corncheese.development.nebula.enable = false;
+  stylix.targets.console.enable = false;
+  # Use the same cursors without rebuilding Inkscape for each Stylix palette.
+  stylix.cursor.package =
+    lib.mkForce
+      inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.catppuccin-cursors.mochaLavender;
+  corncheese.wm.enable = true;
+  corncheese.silakka54.enable = true;
+  hardware.bluetooth.enable = true;
+  # Keep the compositor, portal and keyboard plugin on the same nixpkgs ABI.
+  programs.hyprland = {
+    package = lib.mkForce pkgs.hyprland;
+    portalPackage = lib.mkForce pkgs.xdg-desktop-portal-hyprland;
+  };
+  programs.fish.enable = true;
+  users.users.conroy.shell = pkgs.fish;
+  services.greetd = {
+    enable = true;
+    settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --cmd /home/conroy/.wayland-session";
+  };
+  time.timeZone = "Australia/Melbourne";
+  networking.networkmanager.enable = true;
+  services = {
+    printing.enable = true;
+    udisks2.enable = true;
+    pipewire.enable = true;
+    avahi = {
+      enable = true;
+      nssmdns4 = true;
+      settings.publish = {
+        disable-publishing = false;
+        publish-addresses = true;
+      };
+    };
+    openssh = {
+      enable = true;
+      settings = {
+        PasswordAuthentication = false;
+        KbdInteractiveAuthentication = false;
+        PermitRootLogin = "no";
+      };
+    };
+  };
+  users.users.conroy = {
+    isNormalUser = true;
+    uid = 1000;
+    extraGroups = [
+      "wheel"
+      "networkmanager"
+    ];
+    openssh.authorizedKeys.keys = [
+      (import ../../../modules/common/corncheese-development/ssh-identities.nix).conroy-home.publicKey
+    ];
+  };
+  security.sudo.wheelNeedsPassword = false;
+  nix.settings = {
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
+    trusted-users = [
+      "root"
+      "conroy"
+    ];
+  };
+  environment.systemPackages = with pkgs; [
+    pipewire.jack
+    xdg-utils
+    wget
+    git
+    vim
+  ];
+  system.stateVersion = "26.11";
+}

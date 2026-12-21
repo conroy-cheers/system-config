@@ -1,0 +1,137 @@
+{
+  inputs,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  notifd = inputs.astal.packages.${pkgs.stdenv.hostPlatform.system}.notifd;
+  chatgpt = webviewPort: {
+    package = inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.codex;
+    desktop = {
+      enable = true;
+      inherit webviewPort;
+    };
+  };
+  bind = key: command: {
+    _args = [
+      key
+      (lib.generators.mkLuaInline "hl.dsp.exec_cmd(${builtins.toJSON command})")
+    ];
+  };
+in
+{
+  home = {
+    packages = with pkgs; [
+      audacity
+      gparted
+      pciutils
+      usbutils
+      thunderbird
+      rofi
+    ];
+    username = "conroy";
+    homeDirectory = "/home/conroy";
+    stateVersion = "26.11";
+  };
+  age.rekey.hostPubkey = lib.mkForce "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsm/YaNWiE3OyHHGRaJ14wX4hdaXVHAPxlsVgbs8sC9 conroy@kiki-linux";
+  corncheese = {
+    desktop = {
+      enable = true;
+      chromium.enable = true;
+      firefox.enable = true;
+      element.enable = true;
+    };
+    silakka54 = {
+      enable = true;
+      sound.enable = true;
+    };
+    wm = {
+      enable = true;
+      enableFancyEffects = true;
+      keyboardLayerViewer.enable = true;
+      hyprpaper.enable = true;
+    };
+    theming = {
+      enable = true;
+      theme = "catppuccin";
+    };
+    shell = {
+      enable = true;
+      starship = true;
+      p10k = false;
+      direnv = true;
+      zoxide = true;
+      shells = [ "fish" ];
+    };
+  };
+  services.udiskie.enable = true;
+  services.gpg-agent = {
+    enable = true;
+    defaultCacheTtl = 1800;
+  };
+  programs.gpg.enable = true;
+  programs.vifm.enable = true;
+  programs.ripgrep.enable = true;
+  programs.btop.enable = true;
+  programs.cava.enable = true;
+  programs.neovim = {
+    enable = true;
+    defaultEditor = true;
+    withPython3 = true;
+    withRuby = true;
+  };
+  stylix.targets.hyprland.enable = false;
+  programs.colorshell.enable = true;
+  programs.chatgpt = {
+    enable = true;
+    profiles.default = chatgpt 5175;
+    profiles.andromeda = chatgpt 5176;
+  };
+  # hid-apple translates the M4 function row. The shared desktop already
+  # handles display brightness and volume, and Fn restores F1–F12.
+  wayland.windowManager.hyprland.settings.bind = [
+    (bind "XF86LaunchA" "rofi -show window")
+    (bind "XF86Search" "colorshell runner")
+    (bind "XF86AudioMicMute" "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
+    (bind "XF86Sleep" "${notifd}/bin/astal-notifd dnd --toggle")
+    (bind "XF86AudioPrev" "colorshell media previous")
+    (bind "XF86AudioPlay" "colorshell media play-pause")
+    (bind "XF86AudioNext" "colorshell media next")
+    (bind "XF86AudioMute" "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
+  ];
+  wayland.windowManager.hyprland.settings.gesture = [
+    {
+      fingers = 3;
+      direction = "horizontal";
+      action = "workspace";
+    }
+    {
+      fingers = 3;
+      direction = "up";
+      action = lib.generators.mkLuaInline ''function() hl.exec_cmd("rofi -show window") end'';
+    }
+    {
+      fingers = 3;
+      direction = "down";
+      action = lib.generators.mkLuaInline "function() hl.dispatch(hl.dsp.workspace.toggle_special()) end";
+    }
+  ];
+  wayland.windowManager.hyprland.settings.monitor = [
+    {
+      output = "eDP-1";
+      bitdepth = 10;
+      mode = "preferred";
+      position = "auto";
+      scale = 4.0 / 3.0; # 2560×1600 → 1920×1200
+    }
+    {
+      output = "";
+      mode = "preferred";
+      position = "auto";
+      scale = 1;
+    }
+  ];
+  programs.home-manager.enable = true;
+  programs.git.enable = true;
+}

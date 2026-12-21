@@ -92,6 +92,12 @@
       url = "github:nixos/nixpkgs/nixos-unstable";
     };
 
+    gravity-nix = {
+      url = "github:Youwes09/gravity-nix";
+      inputs.flake-compat.follows = "";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     # Firmware source of truth. Keep this non-flake input locked with its
     # submodules so the firmware, keycodes, schemas, and config catalog always
     # come from the same QMK revision.
