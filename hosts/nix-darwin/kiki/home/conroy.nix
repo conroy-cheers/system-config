@@ -9,41 +9,7 @@
 let
   prusaSlicerProfilesSource = inputs.prusa-slicer-profiles;
 
-  # QWERTY key codes to the Gallium v1 layout used by Silakka54.
-  galliumV1Mappings = {
-    q = "b";
-    w = "l";
-    e = "d";
-    r = "c";
-    t = "v";
-    y = "j";
-    u = "y";
-    i = "o";
-    o = "u";
-    p = "comma";
-
-    a = "n";
-    s = "r";
-    d = "t";
-    f = "s";
-    h = "p";
-    j = "h";
-    k = "a";
-    l = "e";
-    semicolon = "i";
-    quote = "slash";
-
-    z = "x";
-    x = "q";
-    c = "m";
-    v = "w";
-    b = "z";
-    n = "k";
-    m = "f";
-    comma = "quote";
-    period = "semicolon";
-    slash = "period";
-  };
+  galliumV1Mappings = import ../../../../modules/common/gallium-v1.nix;
 
   karabinerConfig = pkgs.writeText "karabiner.json" (
     builtins.toJSON {
