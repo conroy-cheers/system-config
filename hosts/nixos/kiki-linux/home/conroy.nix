@@ -36,6 +36,13 @@ in
   };
   age.rekey.hostPubkey = lib.mkForce "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsm/YaNWiE3OyHHGRaJ14wX4hdaXVHAPxlsVgbs8sC9 conroy@kiki-linux";
   corncheese = {
+    development = {
+      enable = true;
+      vscode.enable = true;
+      deepseek.auth = "environment";
+      ssh.enable = true;
+      ssh.onePassword = true;
+    };
     desktop = {
       enable = true;
       chromium.enable = true;
