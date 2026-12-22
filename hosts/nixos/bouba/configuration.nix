@@ -28,6 +28,11 @@ in
   hardware.steam-frame.dsp.rust = {
     enable = true;
     qnnTrackingProfile = "unified";
+    qnnHandspotterContext = pkgs.requireFile {
+      name = "handspotter-recurrent-v4-vtcm6-qnn-htp-v75.tar";
+      sha256 = "2124ea85c8e44ee9ec7991406ba744229b51a8e256b3f639362be3c705d9c5fb";
+      message = "Import the v4 on-NPU recurrent Handspotter QNN HTP v75 bundle (hvx_threads=3, vtcm_mb=6) with nix-store --add-fixed sha256 handspotter-recurrent-v4-vtcm6-qnn-htp-v75.tar.";
+    };
   };
   hardware.steam-frame.handTracking = {
     enable = true;
@@ -37,13 +42,6 @@ in
     body = {
       enable = true;
       useRustService = true;
-      temporalModel = toString (
-        pkgs.requireFile {
-          name = "iobt-2l-w4g-temporal-wrist.onnx";
-          sha256 = "5fc4618ace9a7b561fd2ea2e391a64ffce29f17b51f9de98a8067b08a5c76ff7";
-          message = "Import the Phase B 3020-col wrist-conditioned temporal ONNX with nix-store --add-fixed sha256 iobt-2l-w4g-temporal-wrist.onnx.";
-        }
-      );
       fbsModel = toString (
         pkgs.requireFile {
           name = "generative_legs_iobt.onnx";
