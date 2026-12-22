@@ -1,0 +1,15 @@
+diff --git a/server/user/userdata.py b/server/user/userdata.py
+--- a/server/user/userdata.py
++++ b/server/user/userdata.py
+@@ -243,9 +243,7 @@
+-
++
+         # load config
+         self._timekprUserConfig.loadUserConfiguration()
+-        # log config
+-        self._timekprUserConfig.logUserConfiguration()
+-
++
+         # load the configuration into working structures
+         allowedDays = self._timekprUserConfig.getUserAllowedWeekdays()
+         limitsPerWeekday = self._timekprUserConfig.getUserLimitsPerWeekdays()
