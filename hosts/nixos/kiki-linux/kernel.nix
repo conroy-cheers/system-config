@@ -41,7 +41,11 @@ runCommand "linux-gravity-${release}"
       kmod
     ];
     passthru = {
-      inherit modDirVersion features;
+      inherit modDirVersion;
+      # The Gravity RPM ships an ARM64 EFI zboot image with CONFIG_EFI_STUB.
+      features = features // {
+        efiBootStub = true;
+      };
       isModular = true;
       config.isSet = name: name == "MODULES";
       config.isYes = name: name == "MODULES";

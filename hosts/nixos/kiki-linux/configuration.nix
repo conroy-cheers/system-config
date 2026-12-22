@@ -31,7 +31,17 @@
   hardware.bluetooth.enable = true;
   # Keep the compositor, portal and keyboard plugin on the same nixpkgs ABI.
   programs.hyprland = {
-    package = lib.mkForce pkgs.hyprland;
+    # Both the compositor and its backend link libinput directly.
+    package =
+      let
+        libinput = pkgs.callPackage ./maccurves.nix { };
+      in
+      lib.mkForce (
+        pkgs.hyprland.override {
+          inherit libinput;
+          aquamarine = pkgs.aquamarine.override { inherit libinput; };
+        }
+      );
     portalPackage = lib.mkForce pkgs.xdg-desktop-portal-hyprland;
   };
   programs.fish.enable = true;

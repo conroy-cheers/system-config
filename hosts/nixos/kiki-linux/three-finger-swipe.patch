@@ -1,0 +1,18 @@
+--- a/src/evdev-mt-touchpad-gestures.c
++++ b/src/evdev-mt-touchpad-gestures.c
+@@ -2217,6 +2217,15 @@ tp_gesture_update_finger_state(struct tp_dispatch *tp, usec_t time)
+ 			active_touches++;
+ 	}
+ 
++	/* Keep the reported count stable once a three-finger swipe starts.
++	 * Motion still averages the actual contacts. Let the last non-palm
++	 * release end the swipe normally, without the finger-switch timer.
++	 */
++	if (active_touches > 0 && tp->gesture.state == GESTURE_STATE_SWIPE &&
++	    tp->gesture.finger_count == 3 &&
++	    evdev_device_has_model_quirk(tp->device, QUIRK_MODEL_APPLE_TOUCHPAD))
++		active_touches = tp->gesture.finger_count;
++
+ 	if (active_touches != tp->gesture.finger_count) {
+ 		/* If all fingers are lifted immediately end the gesture */
+ 		if (active_touches == 0) {

@@ -54,6 +54,8 @@ in
       sound.enable = true;
     };
     wm = {
+      # Count lighter fingers in multi-touch gestures while keeping the edge guard.
+      environment.LIBINPUT_PALM_FIRM = "5";
       enable = true;
       enableFancyEffects = true;
       keyboardLayerViewer.enable = true;
@@ -108,6 +110,40 @@ in
     (bind "XF86AudioNext" "colorshell media next")
     (bind "XF86AudioMute" "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
   ];
+  # Longer travel under the fingers, with a softer finish on release.
+  wayland.windowManager.hyprland.settings.config.gestures = {
+    workspace_swipe_distance = lib.mkForce 400;
+    workspace_swipe_cancel_ratio = 0.35;
+    workspace_swipe_min_speed_to_force = 15;
+  };
+  wayland.windowManager.hyprland.settings.curve = [
+    {
+      _args = [
+        "workspaceGlide"
+        {
+          type = "bezier";
+          points = [
+            [
+              0.22
+              0.75
+            ]
+            [
+              0.25
+              1.0
+            ]
+          ];
+        }
+      ];
+    }
+  ];
+  wayland.windowManager.hyprland.settings.animation = lib.mkAfter [
+    {
+      leaf = "workspaces";
+      enabled = true;
+      speed = 4;
+      bezier = "workspaceGlide";
+    }
+  ];
   wayland.windowManager.hyprland.settings.gesture = [
     {
       fingers = 3;
@@ -129,6 +165,7 @@ in
     {
       output = "eDP-1";
       bitdepth = 10;
+      cm = "dp3"; # The built-in Display P3 panel exposes no EDID primaries.
       mode = "preferred";
       position = "auto";
       scale = 4.0 / 3.0; # 2560×1600 → 1920×1200

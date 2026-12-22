@@ -1,0 +1,68 @@
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+logo = Sprite(Image("gravity.png"));
+prompt = Sprite();
+prompt_width = 0;
+entry = Sprite();
+entry_width = 0;
+message = Sprite();
+message_width = 0;
+
+fun layout() {
+    x = Window.GetX() + Window.GetWidth() / 2;
+    y = Window.GetY() + Window.GetHeight() / 2;
+    # m1n1 centers on the 1600 rows below the notch. Apple DRM adds 64 at the top.
+    if (Window.GetWidth() == 2560 && Window.GetHeight() == 1664)
+        y += 32;
+
+    logo.SetPosition(x - 128, y - 128, 0);
+    prompt.SetPosition(x - prompt_width / 2, y + 166, 1);
+    entry.SetPosition(x - entry_width / 2, y + 213, 1);
+    message.SetPosition(x - message_width / 2, y + 270, 1);
+}
+
+fun normal() {
+    prompt.SetOpacity(0);
+    entry.SetOpacity(0);
+}
+
+fun question(text, answer) {
+    image = Image.Text(text, 1, 1, 1, 1, "DejaVu Sans 18");
+    global.prompt_width = image.GetWidth();
+    prompt.SetImage(image);
+    prompt.SetOpacity(1);
+    image = Image.Text(answer + "_", 1, 1, 1, 1, "DejaVu Sans 18");
+    global.entry_width = image.GetWidth();
+    entry.SetImage(image);
+    entry.SetOpacity(1);
+    layout();
+}
+
+fun password(text, count) {
+    dots = "";
+    for (i = 0; i < count && i < 48; i++)
+        dots += "•";
+    question(text, dots);
+}
+
+fun notify(text) {
+    image = Image.Text(text, 0.8, 0.8, 0.8, 1, "DejaVu Sans 16");
+    global.message_width = image.GetWidth();
+    message.SetImage(image);
+    message.SetOpacity(1);
+    layout();
+}
+
+fun dismiss(text) {
+    message.SetOpacity(0);
+}
+
+normal();
+layout();
+Plymouth.SetRefreshFunction(layout);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayMessageFunction(notify);
+Plymouth.SetHideMessageFunction(dismiss);
