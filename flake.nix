@@ -400,7 +400,7 @@
     };
 
     colorshell = {
-      url = "github:retrozinndev/colorshell";
+      url = "github:conroy-cheers/colorshell/fix/gtk-blur-and-first-run";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };

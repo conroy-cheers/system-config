@@ -468,15 +468,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1791407686,
-        "narHash": "sha256-6q8fEJzVyd6g9M0fIvKZJZooaURki4a5NjrjJ/tsnKA=",
-        "owner": "retrozinndev",
+        "lastModified": 1797941487,
+        "narHash": "sha256-NhXVl/jKgyb4t+/IbHd2LSdmpVHWXSrOe3k1Csia22U=",
+        "owner": "conroy-cheers",
         "repo": "colorshell",
-        "rev": "7122db62ad2d9f2765b788f3c443724ce01ef1c7",
+        "rev": "7dd5eb43015a5487df95c0312bc6cc4617638c97",
         "type": "github"
       },
       "original": {
-        "owner": "retrozinndev",
+        "owner": "conroy-cheers",
+        "ref": "fix/gtk-blur-and-first-run",
         "repo": "colorshell",
         "type": "github"
       }

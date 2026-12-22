@@ -27,7 +27,6 @@ let
         src = oldAttrs.src.overrideAttrs (oldSrc: {
           patches =
             (oldSrc.patches or [ ])
-            ++ [ ./colorshell-first-run-write.patch ]
             ++ lib.optional (builtins.elem "appledrm.show_notch=1" (
               osConfig.boot.kernelParams or [ ]
             )) ./colorshell-notch.patch;
