@@ -1,4 +1,10 @@
-{ inputs, pkgs, ... }:
+{
+  config,
+  inputs,
+  options,
+  pkgs,
+  ...
+}:
 {
   # Aurora's kernel, Mesa, audio and firmware handoff, from its own nixpkgs.
   # Its boot files are staged by hand; see aurora-conversion.md.
@@ -17,6 +23,20 @@
       sort-key z_gravity
     '';
   };
+  # Aurora adds the module signing certificates to a second Image and links it
+  # as $out/kernel. systemd-boot reads boot.json, which still names the Image
+  # without them, so a locked-down boot would refuse every module.
+  boot.bootspec.writer =
+    let
+      image = "${config.system.build.auroraKernelImage}/${config.system.boot.loader.kernelFile}";
+    in
+    ''
+      ${options.boot.bootspec.writer.default}
+      ${pkgs.buildPackages.jq}/bin/jq --sort-keys --arg kernel ${image} \
+        '."org.nixos.bootspec.v1".kernel = $kernel' "$out/boot.json" > boot.json
+      mv boot.json "$out/boot.json"
+      test "$(readlink -f "$out/kernel")" = ${image}
+    '';
   boot.kernelParams = [
     "quiet"
   ];
