@@ -19,6 +19,21 @@ let
       (lib.generators.mkLuaInline "hl.dsp.exec_cmd(${builtins.toJSON command})")
     ];
   };
+  internalDisplay = {
+    output = "eDP-1";
+    bitdepth = 10;
+    cm = "dp3"; # The built-in Display P3 panel exposes no EDID primaries.
+    mode = "preferred";
+    position = "auto";
+    scale = 4.0 / 3.0; # 2560×1664 → 1920×1248
+  };
+  lidBind = state: action: {
+    _args = [
+      "switch:${state}:Apple SMC power/lid events"
+      (lib.generators.mkLuaInline "function() ${action} end")
+      { locked = true; }
+    ];
+  };
 in
 {
   home = {
@@ -109,6 +124,10 @@ in
     (bind "XF86AudioPlay" "colorshell media play-pause")
     (bind "XF86AudioNext" "colorshell media next")
     (bind "XF86AudioMute" "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
+    # Logind suspends on lid close unless an external display is connected.
+    # Then move everything to that display while the lid is closed.
+    (lidBind "on" ''if #hl.get_monitors() > 1 then hl.monitor({ output = "eDP-1", disabled = true }) end'')
+    (lidBind "off" "hl.monitor(${lib.generators.toLua { } internalDisplay})")
   ];
   # Longer travel under the fingers, with a softer finish on release.
   wayland.windowManager.hyprland.settings.config.gestures = {
@@ -162,14 +181,7 @@ in
     }
   ];
   wayland.windowManager.hyprland.settings.monitor = [
-    {
-      output = "eDP-1";
-      bitdepth = 10;
-      cm = "dp3"; # The built-in Display P3 panel exposes no EDID primaries.
-      mode = "preferred";
-      position = "auto";
-      scale = 4.0 / 3.0; # 2560×1664 → 1920×1248
-    }
+    internalDisplay
     {
       output = "";
       mode = "preferred";
