@@ -30,7 +30,7 @@ enrollment script comes from Aura, which has not run it in a real Recovery.
 From this branch:
 
 ```sh
-nix build -o /tmp/aurora-stage .#nixosConfigurations.kiki-linux.config.system.build.auroraStage
+nix build -o /tmp/aurora-stage .#nixosConfigurations.kiki.config.system.build.auroraStage
 sudo /tmp/aurora-stage/bin/stage-aurora-boot
 sudo /tmp/aurora-stage/bin/stage-aurora-boot --backup /var/lib/gravity-backup --commit
 ```
@@ -46,7 +46,7 @@ This makes Recovery open a menu for step 3, using the Finish Installation
 app that Gravity's installer left on the stub:
 
 ```sh
-nix build -o /tmp/aurora-launcher .#nixosConfigurations.kiki-linux.config.system.build.auroraLauncher
+nix build -o /tmp/aurora-launcher .#nixosConfigurations.kiki.config.system.build.auroraLauncher
 sudo /tmp/aurora-launcher/bin/aurora-launcher arm /var/lib/gravity-backup/stub.img
 ```
 
@@ -58,7 +58,7 @@ before step 2 to confirm that an armed stub still starts Linux.
 ## 2. Install the Aurora generation
 
 ```sh
-sudo nixos-rebuild boot --flake .#kiki-linux
+sudo nixos-rebuild boot --flake .#kiki
 sudo poweroff
 ```
 
