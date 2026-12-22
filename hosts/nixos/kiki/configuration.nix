@@ -14,7 +14,6 @@
     enable = true;
     theme = "catppuccin";
   };
-  corncheese.development.nebula.enable = false;
   corncheese.development.githubAccess.enable = true;
   andromeda.development = {
     enable = true;

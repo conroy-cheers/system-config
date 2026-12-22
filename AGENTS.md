@@ -17,8 +17,8 @@
   `nix eval .#nixosConfigurations.<host>.config.system.build.toplevel.drvPath --show-trace`
   or `sudo -n nixos-rebuild build --flake .#<host>` before broad checks.
 - Deploy a remote host with `deploy .#example-hostname --skip-checks`.
-- Common NixOS hosts include `brick`, `kombu`, `labtop`, `panda`, `sleet`,
-  and `snow`; `kiki` is nix-darwin.
+- Common NixOS hosts include `brick`, `kiki`, `kombu`, `labtop`, `panda`,
+  `sleet`, and `snow`.
 
 ## Server Config Input
 

@@ -3,7 +3,7 @@
   nixpkgs.variant = "default";
   pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH15SumXSRgBeefTORDJK8foGFEDcj334vi8OviNUSse";
   deploy = {
-    hostname = "kiki-linux.local";
+    hostname = "kiki.local";
     sshUser = "conroy";
     user = "root";
     sshOpts = [

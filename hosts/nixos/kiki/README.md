@@ -50,8 +50,7 @@ sudo /nix/var/nix/gcroots/kiki-recovery/sw/bin/cryptsetup open \
 sudo mount --mkdir -o subvol=nixos /dev/mapper/cryptroot /mnt/nixos
 ```
 
-Use `kiki-linux.local` for SSH. The two OS installations have independent
-host keys even if DHCP assigns the same IP. The Darwin host remains `kiki`.
+Use `kiki.local` for SSH, or `kiki.nebula` over the corncheese Nebula mesh.
 
 ## Trackpad
 
