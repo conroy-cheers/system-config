@@ -168,7 +168,7 @@ in
       cm = "dp3"; # The built-in Display P3 panel exposes no EDID primaries.
       mode = "preferred";
       position = "auto";
-      scale = 4.0 / 3.0; # 2560×1600 → 1920×1200
+      scale = 4.0 / 3.0; # 2560×1664 → 1920×1248
     }
     {
       output = "";

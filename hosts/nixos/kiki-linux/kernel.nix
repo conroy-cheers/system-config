@@ -47,8 +47,15 @@ runCommand "linux-gravity-${release}"
         efiBootStub = true;
       };
       isModular = true;
-      config.isSet = name: name == "MODULES";
-      config.isYes = name: name == "MODULES";
+      # Options that NixOS modules assert on, both =y in the RPM's config.
+      config.isSet = lib.flip lib.elem [
+        "MODULES"
+        "SWAP"
+      ];
+      config.isYes = lib.flip lib.elem [
+        "MODULES"
+        "SWAP"
+      ];
       buildDTBs = false;
       target = "Image";
       kernelAtLeast = lib.versionAtLeast version;

@@ -44,6 +44,9 @@
       );
     portalPackage = lib.mkForce pkgs.xdg-desktop-portal-hyprland;
   };
+  # Published at https://api.github.com/meta
+  programs.ssh.knownHosts."github.com".publicKey =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
   programs.fish.enable = true;
   users.users.conroy.shell = pkgs.fish;
   services.greetd = {

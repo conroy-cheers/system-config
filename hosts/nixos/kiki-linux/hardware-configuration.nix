@@ -34,7 +34,11 @@
     # Gravity omits the generic PC storage drivers in the NixOS defaults.
     includeDefaultModules = false;
     availableKernelModules = [ "dm-crypt" ];
-    luks.devices.cryptroot.device = "/dev/disk/by-uuid/4fab0fde-83a6-43f6-8006-cb79fd577b1e";
+    luks.devices.cryptroot = {
+      device = "/dev/disk/by-uuid/4fab0fde-83a6-43f6-8006-cb79fd577b1e";
+      # Let fstrim reach the SSD. This reveals which blocks are unused.
+      allowDiscards = true;
+    };
 
     # DCP can start with the panel dark. The saved brightness is on the
     # encrypted root, so light the built-in display for the LUKS prompt.
@@ -55,4 +59,18 @@
     fsType = "vfat";
     options = [ "umask=0077" ];
   };
+  # Swap lives on the encrypted root. Its own subvolume keeps the swapfile out
+  # of root snapshots, which Btrfs refuses to take of an active swapfile.
+  swapDevices = [
+    {
+      device = "/swap/swapfile";
+      size = 16 * 1024; # MiB
+    }
+  ];
+  systemd.services.mkswap-swap-swapfile.preStart = ''
+    if [[ ! -e /swap ]]; then
+      btrfs subvolume create /swap
+      chmod 0700 /swap
+    fi
+  '';
 }
