@@ -9,11 +9,15 @@
 }:
 {
   config = {
-    # Set fixed secrets dirs so we can reference secrets with a constant path
+    # Keep a stable symlink for clients. Linux uses agenix's default
+    # XDG_RUNTIME_DIR for the decrypted generations.
     age = {
       secretsDir = "${config.home.homeDirectory}/.agenix/agenix";
-      secretsMountPoint = "${config.home.homeDirectory}/.agenix/agenix.d";
+      secretsMountPoint = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin "${config.home.homeDirectory}/.agenix/agenix.d";
     };
+    systemd.user.services.agenix.Service.ExecStartPre = lib.mkIf (
+      pkgs.stdenv.hostPlatform.isLinux && config.age.enable
+    ) "${pkgs.coreutils}/bin/mkdir -p %h/.agenix";
     # NOTE: `(r)agenix` and `agenix-rekey` modules are imported by `../../../modules/flake/configurations.nix`
     age.rekey = {
       # NOTE: defined in user home-manager config

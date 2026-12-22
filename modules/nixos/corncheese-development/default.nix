@@ -65,7 +65,9 @@ in
           content = ''
             $githubConfig
           '';
-          mode = "0444";
+          # Keep the rendered token readable by the daemon and local admins.
+          group = "wheel";
+          mode = "0440";
         };
       };
 
