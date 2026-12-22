@@ -1,5 +1,8 @@
 # Kiki Linux
 
+This branch uses Aurora. See [aurora-conversion.md](aurora-conversion.md) for the
+conversion and rollback. The boot notes below describe the Gravity install.
+
 The J713 boots through Gravity's existing Apple stub, m1n1, U-Boot and
 systemd-boot. U-Boot loads Boot0004 before the Fedora shim in Boot0003.
 The internal 1.5 GiB ESP is mounted at `/boot` in NixOS and `/boot/efi`

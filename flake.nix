@@ -92,6 +92,9 @@
       url = "github:nixos/nixpkgs/nixos-unstable";
     };
 
+    # Keep Aurora's own nixpkgs, so its kernel and Mesa come from its cache.
+    aurora.url = "github:aurora-silicon/nixos-aurora/channel-testing";
+
     gravity-nix = {
       url = "github:Youwes09/gravity-nix";
       inputs.flake-compat.follows = "";

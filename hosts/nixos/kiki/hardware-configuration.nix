@@ -1,12 +1,11 @@
 { inputs, pkgs, ... }:
 {
-  imports = [ inputs.gravity-nix.nixosModules.default ];
-  # Gravity supplies m1n1, U-Boot and the vendor firmware.
-  hardware.gravity = {
-    enable = true;
-    boot.enable = false;
-    firmware.update.enable = false;
-  };
+  # Aurora's kernel, Mesa, audio and firmware handoff, from its own nixpkgs.
+  # Its boot files are staged by hand; see aurora-conversion.md.
+  imports = [
+    inputs.aurora.nixosModules.hardware
+    ./aurora-boot
+  ];
   # U-Boot's boot order lives on the ESP. Manage only the EFI files here.
   boot.loader.efi.canTouchEfiVariables = false;
   boot.loader.systemd-boot = {
@@ -19,7 +18,6 @@
     '';
   };
   boot.kernelParams = [
-    "appledrm.show_notch=1"
     "quiet"
   ];
   stylix.targets.plymouth.enable = false;
@@ -29,9 +27,8 @@
     themePackages = [ (pkgs.callPackage ./plymouth { }) ];
     extraConfig = "DeviceScale=1";
   };
-  boot.kernelPackages = pkgs.linuxPackagesFor (pkgs.callPackage ./kernel.nix { });
   boot.initrd = {
-    # Gravity omits the generic PC storage drivers in the NixOS defaults.
+    # Aurora lists the Apple drivers it needs, without generic PC storage.
     includeDefaultModules = false;
     availableKernelModules = [ "dm-crypt" ];
     luks.devices.cryptroot = {
