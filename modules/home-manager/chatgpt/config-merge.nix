@@ -39,7 +39,10 @@ in
       # A changed MCP transport must discard fields from the previous transport.
       # This is the same normalization used by Home Manager's Codex module.
       jqOperation = ''
-        ($dynamic * $static) | delpaths(${builtins.toJSON removeSettings})
+        # jaq's delpaths fails when an intermediate table is absent.
+        ($dynamic * $static) as $merged
+        | $merged | delpaths(${builtins.toJSON removeSettings}
+            | map(select(. as $path | ($merged | getpath($path)) != null)))
         | reduce (($static.mcp_servers // {}) | to_entries[]) as $server (.;
             if $server.value | has("url") then
               .mcp_servers[$server.key] |= del(.command, .args, .env, .env_vars, .cwd)

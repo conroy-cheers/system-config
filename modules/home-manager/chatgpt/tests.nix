@@ -138,7 +138,13 @@ let
     merger.merge {
       source = "/CODEX_TEST_SOURCE";
       target = "/CODEX_TEST_TARGET";
-      removeSettings = [ [ "model_catalog_json" ] ];
+      removeSettings = [
+        [ "model_catalog_json" ]
+        [
+          "mcp_servers"
+          "obsolete"
+        ]
+      ];
     }
   );
   storeConfig = pkgs.writeText "old-codex-config.toml" ''

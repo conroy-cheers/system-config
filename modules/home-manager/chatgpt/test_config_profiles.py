@@ -93,6 +93,21 @@ class MutableProfileTests(unittest.TestCase):
             self.assertEqual(settings["model"], "chosen-model")
             self.assertNotIn("model_catalog_json", settings)
 
+    def test_nested_removal_handles_absent_table_and_preserves_other_servers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "managed.toml"
+            target = Path(temporary) / "config.toml"
+            source.write_text('model = "managed"\n')
+            target.write_text('[tui]\npet = "rocky"\n')
+            self.merge(source, target)
+            self.assertNotIn("mcp_servers", tomllib.loads(target.read_text()))
+            with target.open("a") as config:
+                config.write('\n[mcp_servers.obsolete]\ncommand = "old"\n[mcp_servers.keep]\ncommand = "keep"\n')
+            self.merge(source, target)
+            settings = tomllib.loads(target.read_text())
+            self.assertEqual(settings["mcp_servers"], {"keep": {"command": "keep"}})
+            self.assertEqual(settings["tui"]["pet"], "rocky")
+
     def test_malformed_config_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "managed.toml"
