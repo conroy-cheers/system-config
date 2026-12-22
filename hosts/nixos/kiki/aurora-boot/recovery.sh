@@ -4,7 +4,7 @@
 #   bash recovery.sh enroll      enroll Aurora's Stage 1
 #   bash recovery.sh rollback    enroll Gravity's Stage 1 again
 case "$0" in */*) cd "${0%/*}" || exit 1 ;; esac
-volume="Gravity Linux"
+volume=${VOLUME:-Gravity Linux}
 AURORA_MD5=@auroraMd5@
 GRAVITY_MD5=@gravityMd5@
 STAGE2_MD5=@stage2Md5@

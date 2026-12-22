@@ -18,7 +18,7 @@ enrollment script comes from Aura, which has not run it in a real Recovery.
 
 ## Before starting
 
-- Back up personal data to another machine.
+- Back up any data worth keeping to another machine.
 - Have a second Mac with Apple Configurator and a USB-C cable. There is no
   macOS on this disk, so a DFU restore is the last resort. A restore can
   erase the disk.
@@ -40,6 +40,21 @@ Gravity's Stage 1, then writes `m1n1/boot-ctxr.bin`, `aurora-convert/` and a
 pinned Gravity entry. It leaves `m1n1/boot.bin` alone, and Gravity still
 boots. Copy `/var/lib/gravity-backup` to another machine.
 
+### Recovery launcher
+
+This makes Recovery open a menu for step 3, using the Finish Installation
+app that Gravity's installer left on the stub:
+
+```sh
+nix build -o /tmp/aurora-launcher .#nixosConfigurations.kiki-linux.config.system.build.auroraLauncher
+sudo /tmp/aurora-launcher/bin/aurora-launcher arm /var/lib/gravity-backup/stub.img
+```
+
+It images the stub, then writes only its System volume. The files that boot
+the Mac are on another volume. The menu stays available for a rollback.
+`aurora-launcher disarm` restores the original files. Reboot normally once
+before step 2 to confirm that an armed stub still starts Linux.
+
 ## 2. Install the Aurora generation
 
 ```sh
@@ -52,6 +67,12 @@ not match the enrolled Stage 1. If the Mac starts before then, choose
 **Gravity NixOS (rollback)** in the boot menu.
 
 ## 3. Enroll Stage 1 in Recovery
+
+With the launcher: hold the power button until "Loading startup options",
+choose **Gravity Linux**, and sign in. In the menu, choose 3 to check, 1 to
+switch to Aurora, then 6 to restart. Choose 2 to go back to Gravity.
+
+If the menu does not open, use Terminal:
 
 1. Hold the power button until "Loading startup options". Choose
    **Options**, and sign in as the Mac owner.
@@ -107,7 +128,8 @@ configuration.
 
 ## Rolling back
 
-**Aurora does not start, or is not good enough:** repeat step 3, but run
+**Aurora does not start, or is not good enough:** choose 2 in the launcher,
+or repeat step 3 in Terminal, but run
 
 ```sh
 bash recovery.sh rollback

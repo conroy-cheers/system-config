@@ -70,9 +70,28 @@ let
     ''
     + builtins.readFile ./stage.sh;
   };
+
+  menu = pkgs.runCommand "aurora-menu.sh" { } ''
+    substitute ${./menu.sh} $out --replace-fail @espPartUuid@ ${espPartUuid}
+  '';
+  launcher = pkgs.writeShellApplication {
+    name = "aurora-launcher";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.diffutils
+      pkgs.gnugrep
+      inputs.aurora.packages.${pkgs.stdenv.hostPlatform.system}.aurora-stub-tools
+    ];
+    text = ''
+      menu=${menu}
+      launcher=${./launcher.sh}
+    ''
+    + builtins.readFile ./arm.sh;
+  };
 in
 {
   system.build = {
+    auroraLauncher = launcher;
     auroraBoot = bootFiles;
     auroraStage = stage;
   };
