@@ -75,6 +75,9 @@ in
 
         fonts.fontconfig.enable = true;
 
+        # Home Manager installs Hyprlock but cannot create its PAM service.
+        security.pam.services.hyprlock = { };
+
         programs = {
           librepods.enable = true;
 
