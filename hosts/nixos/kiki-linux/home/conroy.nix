@@ -178,5 +178,12 @@ in
     }
   ];
   programs.home-manager.enable = true;
-  programs.git.enable = true;
+  programs.git = {
+    enable = true;
+    # Andromeda repositories override the email through andromeda.scm.
+    settings.user = {
+      name = "Conroy Cheers";
+      email = "conroy@corncheese.org";
+    };
+  };
 }
