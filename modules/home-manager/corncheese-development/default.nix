@@ -8,7 +8,6 @@
 }:
 let
   cfg = config.corncheese.development;
-  useDeepseekSecret = cfg.deepseek.auth == "agenix";
   themeDetails =
     if config.corncheese.theming.enable then config.corncheese.theming.themeDetails else { };
   codexHome = config.programs.chatgpt.profiles.default.codexHome;
@@ -50,19 +49,12 @@ let
       base_url = "https://api.deepseek.com/";
       wire_api = "responses";
       supports_websockets = false;
-    }
-    // (
-      if useDeepseekSecret then
-        {
-          auth = {
-            command = "${pkgs.coreutils}/bin/cat";
-            args = [ config.age.secrets."corncheese.deepseek.key".path ];
-            refresh_interval_ms = 0;
-          };
-        }
-      else
-        { env_key = "DEEPSEEK_API_KEY"; }
-    );
+      auth = {
+        command = "${pkgs.coreutils}/bin/cat";
+        args = [ config.age.secrets."corncheese.deepseek.key".path ];
+        refresh_interval_ms = 0;
+      };
+    };
     skills.config = [
       {
         name = "github:yeet";
@@ -145,14 +137,6 @@ in
   options = {
     corncheese.development = {
       enable = lib.mkEnableOption "corncheese development environment";
-      deepseek.auth = lib.mkOption {
-        type = lib.types.enum [
-          "agenix"
-          "environment"
-        ];
-        default = "agenix";
-        description = "Read the DeepSeek API key from agenix or DEEPSEEK_API_KEY.";
-      };
       ssh = {
         enable = lib.mkEnableOption "corncheese developer ssh config";
         onePassword = lib.mkEnableOption "corncheese developer ssh 1password integration";
@@ -182,7 +166,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    age.secrets."corncheese.deepseek.key" = lib.mkIf useDeepseekSecret {
+    age.secrets."corncheese.deepseek.key" = {
       rekeyFile = lib.repoSecret "corncheese/deepseek/key.age";
     };
 
@@ -220,11 +204,7 @@ in
         model = "deepseek/deepseek-flash";
         small_model = "deepseek/deepseek-flash";
         enabled_providers = [ "deepseek" ];
-        provider.deepseek.options.apiKey =
-          if useDeepseekSecret then
-            "{file:${config.age.secrets."corncheese.deepseek.key".path}}"
-          else
-            "{env:DEEPSEEK_API_KEY}";
+        provider.deepseek.options.apiKey = "{file:${config.age.secrets."corncheese.deepseek.key".path}}";
       };
     };
 

@@ -27,7 +27,6 @@ in
       gparted
       pciutils
       usbutils
-      thunderbird
       rofi
     ];
     username = "conroy";
@@ -35,11 +34,11 @@ in
     stateVersion = "26.11";
   };
   age.rekey.hostPubkey = lib.mkForce "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMsm/YaNWiE3OyHHGRaJ14wX4hdaXVHAPxlsVgbs8sC9 conroy@kiki-linux";
+  andromeda.development.enable = true;
   corncheese = {
     development = {
       enable = true;
       vscode.enable = true;
-      deepseek.auth = "environment";
       ssh.enable = true;
       ssh.onePassword = true;
     };
@@ -48,6 +47,7 @@ in
       chromium.enable = true;
       firefox.enable = true;
       element.enable = true;
+      mail.enable = true;
     };
     silakka54 = {
       enable = true;
@@ -69,6 +69,7 @@ in
       p10k = false;
       direnv = true;
       zoxide = true;
+      atuin.sync = true;
       shells = [ "fish" ];
     };
   };

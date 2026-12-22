@@ -12,6 +12,7 @@
 
 {
   imports = [
+    ../../../modules/common/conroy-workstation.nix
     inputs.hardware.nixosModules.common-cpu-amd
     inputs.hardware.nixosModules.common-pc-ssd
     inputs.hardware.nixosModules.common-gpu-amd
@@ -67,20 +68,6 @@
     wm = {
       enable = true;
       gaming.enable = true;
-    };
-  };
-
-  # log conroy into atuin sync
-  age.secrets."corncheese.atuin.key" = {
-    rekeyFile = lib.repoSecret "corncheese/atuin/key.age";
-    owner = "conroy";
-    mode = "0400";
-  };
-  home-manager.users.conroy = {
-    corncheese = {
-      shell.atuin = {
-        key = config.age.secrets."corncheese.atuin.key".path;
-      };
     };
   };
 
@@ -279,15 +266,9 @@
   # Virtualisation
   virtualisation.docker.enable = true;
 
-  age.secrets."conroy.user.password" = {
-    rekeyFile = lib.repoSecret "home/conroy/user/password.age";
-    mode = "440";
-  };
-
   ### Define a user account. Don't forget to set a password with `passwd`.
   users.users.conroy = {
     isNormalUser = true;
-    hashedPasswordFile = config.age.secrets."conroy.user.password".path;
     openssh.authorizedKeys.keys = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPwrQhUM6udasli+ypO2n7upXXB1irr2s5jJQjJdOp1w" # kombu system key
     ];

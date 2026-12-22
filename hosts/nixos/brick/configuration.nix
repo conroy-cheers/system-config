@@ -33,6 +33,7 @@ let
 in
 {
   imports = [
+    ../../../modules/common/conroy-workstation.nix
     ./hardware-configuration.nix
     ./disko.nix
     inputs.impermanence.nixosModules.impermanence
@@ -150,20 +151,6 @@ in
   # Uncompressed capture buffers avoid EGL import failures on Brick's RX 9070.
   # This applies only to Sunshine's allocations, not the desktop compositor.
   systemd.user.services.sunshine.environment.AMD_DEBUG = "nodcc";
-
-  # log conroy into atuin sync
-  age.secrets."corncheese.atuin.key" = {
-    rekeyFile = lib.repoSecret "corncheese/atuin/key.age";
-    owner = "conroy";
-    mode = "0400";
-  };
-  home-manager.users.conroy = {
-    corncheese = {
-      shell.atuin = {
-        key = config.age.secrets."corncheese.atuin.key".path;
-      };
-    };
-  };
 
   andromeda = {
     development = {
@@ -296,15 +283,9 @@ in
   # Virtualisation
   virtualisation.docker.enable = true;
 
-  age.secrets."conroy.user.password" = {
-    rekeyFile = lib.repoSecret "home/conroy/user/password.age";
-    mode = "440";
-  };
-
   ### Define a user account. Don't forget to set a password with `passwd`.
   users.users.conroy = {
     isNormalUser = true;
-    hashedPasswordFile = config.age.secrets."conroy.user.password".path;
     shell = pkgs.fish;
     extraGroups = [
       "wheel"

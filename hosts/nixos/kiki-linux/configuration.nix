@@ -6,6 +6,7 @@
 }:
 {
   imports = [
+    ../../../modules/common/conroy-workstation.nix
     ./hardware-configuration.nix
     ./keyboard.nix
   ];
@@ -14,6 +15,12 @@
     theme = "catppuccin";
   };
   corncheese.development.nebula.enable = false;
+  corncheese.development.githubAccess.enable = true;
+  andromeda.development = {
+    enable = true;
+    remoteBuilders.enable = true;
+    nixDaemonSecrets.enable = true;
+  };
   stylix.targets.console.enable = false;
   # Use the same cursors without rebuilding Inkscape for each Stylix palette.
   stylix.cursor.package =
