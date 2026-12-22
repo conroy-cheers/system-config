@@ -8,28 +8,32 @@
 let
   cfg = config.corncheese.wm;
   colorshellEnabled = lib.attrByPath [ "programs" "colorshell" "enable" ] false config;
+  dpms = action: "hyprctl dispatch 'hl.dsp.dpms({ action = \"${action}\" })'";
 in
 {
   config = lib.mkIf (cfg.enable && cfg.sessionMode == "login") {
-    services.hypridle = lib.mkIf (!colorshellEnabled) {
+    # Colorshell configures Hyprlock but has no idle or sleep handling.
+    services.hypridle = {
       enable = true;
       settings = {
         general = {
-          after_sleep_cmd = "hyprctl dispatch dpms on";
+          after_sleep_cmd = dpms "on";
           ignore_dbus_inhibit = false;
-          lock_cmd = "hyprlock";
-          before_sleep_cmd = "hyprlock";
+          lock_cmd = "pidof hyprlock || hyprlock";
+          before_sleep_cmd = "loginctl lock-session";
+          # Delay sleep until the compositor reports the session as locked.
+          inhibit_sleep = 3;
         };
 
         listener = [
           {
             timeout = 900;
-            on-timeout = "hyprlock";
+            on-timeout = "loginctl lock-session";
           }
           {
             timeout = 7200;
-            on-timeout = "hyprctl dispatch dpms off";
-            on-resume = "hyprctl dispatch dpms on";
+            on-timeout = dpms "off";
+            on-resume = dpms "on";
           }
         ];
       };
