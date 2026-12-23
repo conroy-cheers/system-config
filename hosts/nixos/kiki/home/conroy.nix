@@ -108,6 +108,19 @@ in
   };
   stylix.targets.hyprland.enable = false;
   programs.colorshell.enable = true;
+  # Touch ID; see ../secure-enclave.nix. The patch adds the last two messages.
+  programs.hyprlock = {
+    package = pkgs.hyprlock.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ../hyprlock-fingerprint-status.patch ];
+    });
+    settings.auth.fingerprint = {
+      enabled = true;
+      ready_message = "󰈷  Touch ID or password";
+      present_message = "󰈷  Checking…";
+      retry_message = "󰈷  Not recognised. Try again";
+      password_message = "󰌾  Enter your password to turn on Touch ID";
+    };
+  };
   programs.chatgpt = {
     enable = true;
     profiles.default = chatgpt 5175;

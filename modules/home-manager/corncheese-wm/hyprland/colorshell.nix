@@ -125,6 +125,23 @@ let
         shadow_boost = 0.8
     }
   '';
+  # Blank unless the fingerprint reader is ready or has something to say.
+  fingerprintLabel = with config.lib.stylix.colors; ''
+
+    label {
+      monitor =
+      text = $FPRINTPROMPT
+      color = rgba(${base00-rgb-r}, ${base00-rgb-g}, ${base00-rgb-b}, 0.7)
+      font_size = 18
+      font_family = MesloLGM Nerd Font Propo
+      position = 0, 150
+      halign = center
+      valign = center
+      shadow_passes = 4
+      shadow_size = 4
+      shadow_boost = 0.8
+    }
+  '';
 in
 {
   config = lib.mkIf (cfg.enable && colorshellEnabled) {
@@ -186,7 +203,11 @@ in
       fi
     '';
 
-    programs.hyprlock.extraConfig = lib.mkIf (cfg.sessionMode == "login") colorshellHyprlockTemplate;
+    programs.hyprlock.extraConfig = lib.mkIf (cfg.sessionMode == "login") (
+      colorshellHyprlockTemplate
+      + lib.optionalString (config.programs.hyprlock.settings.auth.fingerprint.enabled or false
+      ) fingerprintLabel
+    );
 
     # Nested services run in the compositor's private bus/runtime and cgroup.
     # Keep the shared shell configuration, but disable login-target autostart.

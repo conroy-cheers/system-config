@@ -1,0 +1,150 @@
+Show on the lock screen when the reader needs a password first. Aurora's
+fprintd reports that with its own verify results, which Hyprlock ignores while
+it still asks for a finger.
+
+--- a/src/auth/Fingerprint.cpp
++++ b/src/auth/Fingerprint.cpp
+@@ -51,6 +51,7 @@
+     MATCH_REMOVE_AND_RETRY,
+     MATCH_DISCONNECTED,
+     MATCH_UNKNOWN_ERROR,
++    MATCH_NEEDS_PASSWORD,
+ };
+ 
+ static std::map<std::string, MatchResult> s_mapStringToTestType = {{"verify-no-match", MATCH_NO_MATCH},
+@@ -60,13 +61,20 @@
+                                                                    {"verify-finger-not-centered", MATCH_FINGER_NOT_CENTERED},
+                                                                    {"verify-remove-and-retry", MATCH_REMOVE_AND_RETRY},
+                                                                    {"verify-disconnected", MATCH_DISCONNECTED},
+-                                                                   {"verify-unknown-error", MATCH_UNKNOWN_ERROR}};
++                                                                   {"verify-unknown-error", MATCH_UNKNOWN_ERROR},
++                                                                   {"verify-lockout", MATCH_NEEDS_PASSWORD},
++                                                                   {"verify-password-required", MATCH_NEEDS_PASSWORD},
++                                                                   {"verify-password-required-after-boot", MATCH_NEEDS_PASSWORD}};
+ 
+ CFingerprint::CFingerprint() {
+     static const auto FINGERPRINTREADY   = g_pConfigManager->getValue<Hyprlang::STRING>("auth:fingerprint:ready_message");
+     m_sFingerprintReady                  = *FINGERPRINTREADY;
+     static const auto FINGERPRINTPRESENT = g_pConfigManager->getValue<Hyprlang::STRING>("auth:fingerprint:present_message");
+     m_sFingerprintPresent                = *FINGERPRINTPRESENT;
++    static const auto FINGERPRINTRETRY   = g_pConfigManager->getValue<Hyprlang::STRING>("auth:fingerprint:retry_message");
++    m_sFingerprintRetry                  = *FINGERPRINTRETRY;
++    static const auto FINGERPRINTPASS    = g_pConfigManager->getValue<Hyprlang::STRING>("auth:fingerprint:password_message");
++    m_sFingerprintPassword               = *FINGERPRINTPASS;
+ }
+ 
+ CFingerprint::~CFingerprint() {
+@@ -188,17 +196,28 @@
+             stopVerify();
+             if (m_sDBUSState.retries >= 3) {
+                 m_sFailureReason = "Fingerprint auth disabled (too many failed attempts)";
++                m_sPrompt        = m_sFingerprintPassword;
+             } else {
+                 done                         = false;
+                 static const auto RETRYDELAY = g_pConfigManager->getValue<Hyprlang::INT>("auth:fingerprint:retry_delay");
+                 g_pHyprlock->addTimer(std::chrono::milliseconds(*RETRYDELAY), [](ASP<CTimer> self, void* data) { ((CFingerprint*)data)->startVerify(true); }, this);
+                 m_sFailureReason = "Fingerprint did not match";
++                m_sPrompt        = m_sFingerprintRetry;
+             }
+             break;
+         case MATCH_UNKNOWN_ERROR:
+             stopVerify();
+             m_sFailureReason = "Fingerprint auth disabled (unknown error)";
++            m_sPrompt        = "";
+             break;
++        case MATCH_NEEDS_PASSWORD:
++            // The reader refuses to match until a password login. Not a failed attempt.
++            stopVerify();
++            m_sDBUSState.needsPassword = true;
++            m_sDBUSState.done          = true;
++            m_sPrompt                  = m_sFingerprintPassword;
++            g_pHyprlock->enqueueForceUpdateTimers();
++            return;
+         case MATCH_MATCHED:
+             stopVerify();
+             authenticated = true;
+@@ -206,7 +225,7 @@
+             break;
+         case MATCH_RETRY:
+             retry     = true;
+-            m_sPrompt = "Please retry fingerprint scan";
++            m_sPrompt = m_sFingerprintRetry;
+             break;
+         case MATCH_SWIPE_TOO_SHORT:
+             retry     = true;
+@@ -222,6 +241,7 @@
+             break;
+         case MATCH_DISCONNECTED:
+             m_sFailureReason   = "Fingerprint device disconnected";
++            m_sPrompt          = "";
+             m_sDBUSState.abort = true;
+             break;
+     }
+@@ -248,7 +268,8 @@
+ }
+ 
+ void CFingerprint::startVerify(bool isRetry) {
+-    m_sDBUSState.verifying = true;
++    m_sDBUSState.verifying     = true;
++    m_sDBUSState.needsPassword = false;
+     if (!m_sDBUSState.device) {
+         if (!createDeviceProxy())
+             return;
+@@ -260,6 +281,7 @@
+     m_sDBUSState.device->callMethodAsync("VerifyStart").onInterface(DEVICE).withArguments(finger).uponReplyInvoke([this, isRetry](std::optional<sdbus::Error> e) {
+         if (e) {
+             Log::logger->log(Log::WARN, "fprint: could not start verifying, {}", e->what());
++            m_sPrompt = "";
+             if (isRetry)
+                 m_sFailureReason = "Fingerprint auth disabled (failed to restart)";
+ 
+@@ -267,8 +289,9 @@
+             Log::logger->log(Log::INFO, "fprint: started verifying");
+             if (isRetry) {
+                 m_sDBUSState.retries++;
+-                m_sPrompt = "Could not match fingerprint. Try again.";
+-            } else
++                if (!m_sDBUSState.needsPassword)
++                    m_sPrompt = m_sFingerprintRetry;
++            } else if (!m_sDBUSState.needsPassword)
+                 m_sPrompt = m_sFingerprintReady;
+         }
+         g_pHyprlock->enqueueForceUpdateTimers();
+--- a/src/auth/Fingerprint.hpp
++++ b/src/auth/Fingerprint.hpp
+@@ -31,10 +31,13 @@
+         int                            retries   = 0;
+         bool                           sleeping  = false;
+         bool                           verifying = false;
++        bool                           needsPassword = false;
+     } m_sDBUSState;
+ 
+     std::string m_sFingerprintReady;
+     std::string m_sFingerprintPresent;
++    std::string m_sFingerprintRetry;
++    std::string m_sFingerprintPassword;
+ 
+     std::string m_sPrompt{""};
+     std::string m_sFailureReason{""};
+--- a/src/config/ConfigManager.cpp
++++ b/src/config/ConfigManager.cpp
+@@ -254,6 +254,8 @@
+     m_config.addConfigValue("auth:fingerprint:enabled", Hyprlang::INT{0});
+     m_config.addConfigValue("auth:fingerprint:ready_message", Hyprlang::STRING{"(Scan fingerprint to unlock)"});
+     m_config.addConfigValue("auth:fingerprint:present_message", Hyprlang::STRING{"Scanning fingerprint"});
++    m_config.addConfigValue("auth:fingerprint:retry_message", Hyprlang::STRING{"Could not match fingerprint. Try again."});
++    m_config.addConfigValue("auth:fingerprint:password_message", Hyprlang::STRING{"Enter your password to use the fingerprint reader"});
+     m_config.addConfigValue("auth:fingerprint:retry_delay", Hyprlang::INT{250});
+ 
+     m_config.addConfigValue("animations:enabled", Hyprlang::INT{1});
+--- a/src/renderer/widgets/IWidget.cpp
++++ b/src/renderer/widgets/IWidget.cpp
+@@ -248,6 +248,8 @@
+         const auto FPRINTPROMPT = g_pAuth->getPrompt(AUTH_IMPL_FINGERPRINT);
+         replaceInString(in, "$FPRINTPROMPT", FPRINTPROMPT.value_or(""));
+         result.allowForceUpdate = true;
++        // A forced update is dropped while the label is still rendering the last one.
++        result.updateEveryMs = result.updateEveryMs != 0 && result.updateEveryMs < 500 ? result.updateEveryMs : 500;
+     }
+ 
+     if (in.starts_with("cmd[") && in.contains("]")) {
