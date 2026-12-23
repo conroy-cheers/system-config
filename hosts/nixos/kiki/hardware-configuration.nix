@@ -11,6 +11,7 @@
   imports = [
     inputs.aurora.nixosModules.hardware
     ./aurora-boot
+    ./secure-enclave.nix
   ];
   # U-Boot's boot order lives on the ESP. Manage only the EFI files here.
   boot.loader.efi.canTouchEfiVariables = false;

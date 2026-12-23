@@ -13,8 +13,7 @@ NixOS kernel, Mesa, audio and firmware modules.
 M4 Macs only get deep sleep from Aura with a Mach-O Stage 1, so changing
 the kernel and Stage 2 alone is not enough.
 
-Nobody is known to have done this conversion from Gravity on NixOS. The
-enrollment script comes from Aura, which has not run it in a real Recovery.
+Done on kiki on 2026-12-23. The enrollment script comes from Aura.
 
 ## Before starting
 
@@ -94,12 +93,29 @@ If the menu does not open, use Terminal:
    reboot
    ```
 
+If `enroll` ends with "Unable to set credentials, possibly wrong username or
+password" although the password is right, Recovery has not loaded the Mac's
+owner. It builds its list of owners once, from the macOS installs it can see at
+that moment, and kiki's owner is on the external macOS disk. Connect and unlock
+that disk, then make Recovery build the list again:
+
+```sh
+killall authd
+bash recovery.sh enroll
+```
+
+A rollback needs the same.
+
 If a check stops, nothing was changed. If it says Recovery is not paired,
 select Gravity Linux as the startup disk, shut down and start from 1.
 
 ## 4. Test
 
-Enter the LUKS passphrase, log in, and run:
+The disk unlocks by itself once the Secure Enclave is enrolled (see the
+[README](README.md)). Until then, enter the LUKS passphrase. If no keyboard works
+there, press `e` on the entry in the boot menu and add
+`systemd.set_credential=cryptsetup.passphrase:<passphrase>`. That leaves the
+passphrase in the system log, so change it afterwards. Log in, and run:
 
 ```sh
 nproc                                              # 10

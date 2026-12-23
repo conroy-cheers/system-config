@@ -1,7 +1,33 @@
 # Kiki Linux
 
-This branch uses Aurora. See [aurora-conversion.md](aurora-conversion.md) for the
-conversion and rollback. The boot notes below describe the Gravity install.
+Kiki runs Aurora since 2026-12-23. See [aurora-conversion.md](aurora-conversion.md)
+for the conversion and rollback. The boot notes below describe the Gravity install.
+
+## Secure Enclave
+
+[secure-enclave.nix](secure-enclave.nix) sets up both of these.
+
+**Automatic unlock.** The Secure Enclave opens the encrypted root, so nothing is
+typed at boot. Anyone who can start this Mac gets the disk opened: the boot chain
+is not verified and the boot menu can be edited. The passphrase in keyslot 0 is
+the fallback. The boot image carries a copy of the key store in
+`/var/lib/aurora-sep-*.bin`. If kiki asks for the passphrase again, rebuild to
+refresh the copy, then check the enrolment:
+
+```sh
+disk=/dev/disk/by-uuid/4fab0fde-83a6-43f6-8006-cb79fd577b1e
+sudo aurora-sep-cryptenroll --test $disk
+sudo aurora-sep-cryptenroll --wipe-slot=sep $disk   # enrol again
+```
+
+On a new install, build once with `autoUnlock = false` to create the key store.
+
+**Touch ID** works at the lock screen and in admin prompts, after one password
+login per boot. Add a finger with `sudo fprintd-enroll -f right-index-finger conroy`.
+The sensor is the power button, so a short press sleeps and a 5 second press
+powers off.
+
+## Boot
 
 The J713 boots through Gravity's existing Apple stub, m1n1, U-Boot and
 systemd-boot. U-Boot loads Boot0004 before the Fedora shim in Boot0003.
@@ -20,7 +46,7 @@ fi
 
 NixOS manages systemd-boot at `/EFI/systemd/systemd-bootaa64.efi` and the
 fallback path `/EFI/BOOT/BOOTAA64.EFI`. U-Boot persists its own boot order
-in `/boot/ubootefi.var`. NixOS keeps three generations in `/loader/entries`
+in `/boot/ubootefi.var`. NixOS keeps five generations in `/loader/entries`
 with kernels and initrds in `/EFI/nixos`.
 
 Select **Gravity GRUB recovery** to reach the original GRUB menu. Keep
