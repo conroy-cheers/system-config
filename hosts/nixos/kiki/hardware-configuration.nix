@@ -49,15 +49,9 @@
     extraConfig = "DeviceScale=1";
   };
   boot.initrd = {
-    # Aurora lists most Apple drivers it needs, without generic PC storage.
+    # Aurora lists the Apple drivers it needs, without generic PC storage.
     includeDefaultModules = false;
-    availableKernelModules = [
-      "dm-crypt"
-      # USB keyboards at the LUKS prompt. nixos-aurora #597 adds both, after
-      # our pinned revision.
-      "hid-apple"
-      "dwc3-apple"
-    ];
+    availableKernelModules = [ "dm-crypt" ];
     # This service loads the built-in keyboard's driver. Aurora orders it
     # before cryptsetup-pre.target, but nothing pulls that target in, and the
     # default dependency on sysinit.target makes it wait for the unlock.
