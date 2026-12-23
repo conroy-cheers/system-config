@@ -39,6 +39,10 @@ in
       };
     };
 
+    # Older ColorShell versions generated this file themselves. Replace any
+    # leftover copy, which would otherwise make Home Manager activation fail.
+    xdg.configFile."hypr/hypridle.conf".force = true;
+
     programs.hyprlock = lib.mkIf (!colorshellEnabled) {
       enable = true;
       settings = {
