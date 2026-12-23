@@ -130,6 +130,14 @@ in
     };
   };
 
+  # Decode video on the Apple Video Decoder. nixpkgs builds aarch64 Chromium with
+  # its V4L2 decoder, which upstream leaves off. Only the last --enable-features
+  # counts, so repeat the one from the nixpkgs wrapper.
+  programs.chromium.commandLineArgs = [
+    "--enable-features=AcceleratedVideoDecoder,WaylandWindowDecorations"
+  ];
+  programs.mpv.config.hwdec = "auto-safe";
+
   programs.chatgpt = {
     enable = true;
     profiles.default = chatgpt 5175;

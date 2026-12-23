@@ -191,11 +191,12 @@ in
         qalculate-gtk
         xdg-utils
         thunar
-        chromium
         wl-clipboard
         pulsemixer
         adwaita-fonts
       ]
+      # Home Manager's own Chromium carries the configured flags.
+      ++ lib.optional (!config.programs.chromium.enable) pkgs.chromium
       ++ lib.optionals (!nested) [ pkgs.feishin ]
       ++ lib.optionals nested [
         pkgs.xdg-desktop-portal
