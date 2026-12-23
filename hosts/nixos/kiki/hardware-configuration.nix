@@ -16,7 +16,7 @@
   boot.loader.efi.canTouchEfiVariables = false;
   boot.loader.systemd-boot = {
     enable = true;
-    configurationLimit = 3;
+    configurationLimit = 5;
     extraEntries."gravity-recovery.conf" = ''
       title Gravity GRUB recovery
       efi /EFI/fedora/grubaa64.efi
@@ -48,9 +48,22 @@
     extraConfig = "DeviceScale=1";
   };
   boot.initrd = {
-    # Aurora lists the Apple drivers it needs, without generic PC storage.
+    # Aurora lists most Apple drivers it needs, without generic PC storage.
     includeDefaultModules = false;
-    availableKernelModules = [ "dm-crypt" ];
+    availableKernelModules = [
+      "dm-crypt"
+      # USB keyboards at the LUKS prompt. nixos-aurora #597 adds both, after
+      # our pinned revision.
+      "hid-apple"
+      "dwc3-apple"
+    ];
+    # This service loads the built-in keyboard's driver. Aurora orders it
+    # before cryptsetup-pre.target, but nothing pulls that target in, and the
+    # default dependency on sysinit.target makes it wait for the unlock.
+    systemd.services.aurora-vendor-firmware = {
+      unitConfig.DefaultDependencies = false;
+      wants = [ "cryptsetup-pre.target" ];
+    };
     luks.devices.cryptroot = {
       device = "/dev/disk/by-uuid/4fab0fde-83a6-43f6-8006-cb79fd577b1e";
       # Let fstrim reach the SSD. This reveals which blocks are unused.
