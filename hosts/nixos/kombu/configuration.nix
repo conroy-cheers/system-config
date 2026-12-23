@@ -131,6 +131,15 @@
     };
   };
 
+  # Kombu builds and deploys kiki.
+  programs.ssh.knownHosts.kiki = {
+    hostNames = [
+      "kiki.local"
+      "kiki.nebula"
+    ];
+    publicKey = (import ../kiki/meta.nix).pubkey;
+  };
+
   # nopasswd for sudo
   security.sudo-rs = {
     enable = true; # !config.security.sudo.enable;
