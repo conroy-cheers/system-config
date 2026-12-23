@@ -48,6 +48,10 @@
     themePackages = [ (pkgs.callPackage ./plymouth { }) ];
     extraConfig = "DeviceScale=1";
   };
+  # The kernel looks in Aurora's folder of this Mac's own firmware first, then
+  # here for the rest, such as the video decoder's. Aurora's hardware module
+  # leaves this link to an activation script, which skips it at boot.
+  systemd.tmpfiles.settings."10-firmware"."/lib/firmware".L.argument = "/run/current-system/firmware";
   boot.initrd = {
     # Aurora lists the Apple drivers it needs, without generic PC storage.
     includeDefaultModules = false;
