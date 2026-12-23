@@ -12,7 +12,9 @@
       "-i"
       "~/.ssh/conroy_home.id_ed25519.pub"
     ];
-    remoteBuild = true;
+    # Build from the deploying machine, which can reach the aarch64 builder.
+    # Kiki is not on that builder's network.
+    remoteBuild = false;
     autoRollback = true;
     magicRollback = true;
   };
