@@ -131,6 +131,13 @@ in
           };
         };
 
+        # greetd can launch the desktop as its default session, which logind
+        # classes as "greeter". WirePlumber's seat check may then never see an
+        # active user session, leaving Bluetooth audio unavailable.
+        services.pipewire.wireplumber.extraConfig."50-bluez-no-seat-monitoring" = {
+          "wireplumber.profiles".main."monitor.bluez.seat-monitoring" = "disabled";
+        };
+
         services.gvfs.enable = true;
         services.tumbler.enable = true;
 
