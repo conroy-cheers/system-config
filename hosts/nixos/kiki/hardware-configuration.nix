@@ -89,7 +89,7 @@
   swapDevices = [
     {
       device = "/swap/swapfile";
-      size = 16 * 1024; # MiB
+      size = 32 * 1024; # MiB
     }
   ];
   systemd.services.mkswap-swap-swapfile.preStart = ''

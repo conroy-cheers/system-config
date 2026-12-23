@@ -133,6 +133,7 @@ in
 
         services.gvfs.enable = true;
         services.tumbler.enable = true;
+        services.upower.enable = true;
 
         # For home-manager xdg portal config
         environment.pathsToLink = [
@@ -155,7 +156,7 @@ in
 
       }
       (lib.mkIf cfg.gaming.enable {
-        programs.steam = {
+        programs.steam = lib.mkIf pkgs.stdenv.hostPlatform.isx86_64 {
           enable = true;
           protontricks.enable = true;
           gamescopeSession.enable = true;
@@ -181,17 +182,21 @@ in
         };
         programs.gamescope.enable = true;
         programs.gamemode.enable = true;
-        environment.systemPackages = with pkgs; [
-          (heroic.override {
-            extraPkgs =
-              pkgs': with pkgs'; [
-                gamescope
-                gamemode
-              ];
-          })
-          steamtinkerlaunch
-          prismlauncher
-        ];
+        environment.systemPackages =
+          with pkgs;
+          [
+            prismlauncher
+          ]
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isx86_64 [
+            (heroic.override {
+              extraPkgs =
+                pkgs': with pkgs'; [
+                  gamescope
+                  gamemode
+                ];
+            })
+            steamtinkerlaunch
+          ];
       })
     ]
   );

@@ -53,9 +53,14 @@ in
   corncheese = {
     development = {
       enable = true;
+      electronics.enable = true;
+      mechanical.enable = true;
       vscode.enable = true;
-      ssh.enable = true;
-      ssh.onePassword = true;
+      ssh = {
+        enable = true;
+        onePassword = true;
+      };
+      photo.enable = true;
     };
     desktop = {
       enable = true;
@@ -66,12 +71,13 @@ in
     };
     silakka54 = {
       enable = true;
-      sound.enable = true;
+      sound.enable = false;
     };
     wm = {
       # Count lighter fingers in multi-touch gestures while keeping the edge guard.
       environment.LIBINPUT_PALM_FIRM = "5";
       enable = true;
+      notch = true;
       enableFancyEffects = true;
       keyboardLayerViewer.enable = true;
       hyprpaper.enable = true;
@@ -90,11 +96,13 @@ in
       shells = [ "fish" ];
     };
   };
+
   services.udiskie.enable = true;
   services.gpg-agent = {
     enable = true;
     defaultCacheTtl = 1800;
   };
+
   programs.gpg.enable = true;
   programs.vifm.enable = true;
   programs.ripgrep.enable = true;
@@ -106,7 +114,7 @@ in
     withPython3 = true;
     withRuby = true;
   };
-  stylix.targets.hyprland.enable = false;
+
   programs.colorshell.enable = true;
   # Touch ID; see ../secure-enclave.nix. The patch adds the last two messages.
   programs.hyprlock = {
@@ -121,6 +129,7 @@ in
       password_message = "󰌾  Enter your password to turn on Touch ID";
     };
   };
+
   programs.chatgpt = {
     enable = true;
     profiles.default = chatgpt 5175;
@@ -193,6 +202,7 @@ in
       action = lib.generators.mkLuaInline "function() hl.dispatch(hl.dsp.workspace.toggle_special()) end";
     }
   ];
+
   wayland.windowManager.hyprland.settings.monitor = [
     internalDisplay
     {
@@ -202,6 +212,7 @@ in
       scale = 1;
     }
   ];
+
   programs.home-manager.enable = true;
   programs.git = {
     enable = true;

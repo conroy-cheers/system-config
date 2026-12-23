@@ -10,23 +10,35 @@
     ./hardware-configuration.nix
     ./keyboard.nix
   ];
-  corncheese.theming = {
-    enable = true;
-    theme = "catppuccin";
-  };
-  corncheese.development.githubAccess.enable = true;
+
   andromeda.development = {
     enable = true;
     remoteBuilders.enable = true;
     nixDaemonSecrets.enable = true;
   };
+
+  corncheese = {
+    development = {
+      enable = true;
+      remoteBuilders.enable = false; # this machine isn't colocated with the corncheese builders
+    };
+    theming = {
+      enable = true;
+      theme = "catppuccin";
+    };
+    silakka54.enable = true;
+    wm = {
+      enable = true;
+      gaming.enable = true;
+    };
+  };
+
   stylix.targets.console.enable = false;
   # Use the same cursors without rebuilding Inkscape for each Stylix palette.
   stylix.cursor.package =
     lib.mkForce
       inputs.nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system}.catppuccin-cursors.mochaLavender;
-  corncheese.wm.enable = true;
-  corncheese.silakka54.enable = true;
+
   hardware.bluetooth.enable = true;
   # Keep the compositor, portal and keyboard plugin on the same nixpkgs ABI.
   programs.hyprland = {
@@ -43,6 +55,7 @@
       );
     portalPackage = lib.mkForce pkgs.xdg-desktop-portal-hyprland;
   };
+
   # Published at https://api.github.com/meta
   programs.ssh.knownHosts."github.com".publicKey =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
@@ -52,6 +65,7 @@
     enable = true;
     settings.default_session.command = "${lib.getExe pkgs.tuigreet} --time --cmd /home/conroy/.wayland-session";
   };
+
   time.timeZone = "Australia/Melbourne";
   networking.networkmanager.enable = true;
   services = {
@@ -75,6 +89,7 @@
       };
     };
   };
+
   users.users.conroy = {
     isNormalUser = true;
     uid = 1000;
@@ -86,6 +101,7 @@
       (import ../../../modules/common/corncheese-development/ssh-identities.nix).conroy-home.publicKey
     ];
   };
+
   security.sudo.wheelNeedsPassword = false;
   nix.settings = {
     experimental-features = [
@@ -97,6 +113,7 @@
       "conroy"
     ];
   };
+
   environment.systemPackages = with pkgs; [
     pipewire.jack
     xdg-utils
@@ -104,5 +121,6 @@
     git
     vim
   ];
+
   system.stateVersion = "26.11";
 }

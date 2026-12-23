@@ -729,12 +729,20 @@ in
         (lib.optionals cfg.electronics.enable (
           [
             kicad
-            stm32cubemx
-            stm32cubemx2
           ]
-          ++ (lib.optionals (builtins.hasAttr "waveforms" pkgs) [ pkgs.waveforms ])
-          ++ (lib.optionals (builtins.hasAttr "j-link" pkgs) [ pkgs.j-link ])
-          ++ (lib.optionals (builtins.hasAttr "xtc-tools" pkgs) [ pkgs.xtc-tools ])
+          ++ lib.optional (lib.meta.availableOn stdenv.hostPlatform stm32cubemx) stm32cubemx
+          ++ lib.optional (
+            builtins.hasAttr "stm32cubemx2" pkgs && lib.meta.availableOn stdenv.hostPlatform pkgs.stm32cubemx2
+          ) pkgs.stm32cubemx2
+          ++ lib.optional (
+            builtins.hasAttr "waveforms" pkgs && lib.meta.availableOn stdenv.hostPlatform pkgs.waveforms
+          ) pkgs.waveforms
+          ++ lib.optional (
+            builtins.hasAttr "j-link" pkgs && lib.meta.availableOn stdenv.hostPlatform pkgs.j-link
+          ) pkgs.j-link
+          ++ lib.optional (
+            builtins.hasAttr "xtc-tools" pkgs && lib.meta.availableOn stdenv.hostPlatform pkgs.xtc-tools
+          ) pkgs.xtc-tools
         ))
         (lib.optionals (cfg.electronics.enable && cfg.rust.enable) [
           probe-rs-tools
@@ -744,7 +752,6 @@ in
         ])
         (lib.optionals cfg.mechanical.enable [
           prusa-slicer
-          freecad-wayland
           pkgs.flakePackages.solidcraft.default
         ])
         (lib.optionals cfg.audio.enable [ ardour ])
@@ -763,9 +770,11 @@ in
             "nix-idea"
           ])
         ])
-        (lib.optionals cfg.photo.enable [
-          pkgs.affinity-v3
-        ])
+        (lib.optionals cfg.photo.enable (
+          lib.optional (
+            builtins.hasAttr "affinity-v3" pkgs && lib.meta.availableOn stdenv.hostPlatform pkgs.affinity-v3
+          ) pkgs.affinity-v3
+        ))
       ];
 
     home.sessionVariables = {

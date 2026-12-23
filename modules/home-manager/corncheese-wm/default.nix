@@ -30,7 +30,6 @@ in
         pkgs
         lib
         config
-        osConfig
         ;
     })
     (import ./hyprland/env.nix { inherit pkgs lib config; })
@@ -96,6 +95,7 @@ in
         '';
       };
       nvidia = mkEnableOption "special nvidia environment options";
+      notch = mkEnableOption "reserve space for the built-in display notch in the top bar";
       hyprpaper.enable = mkEnableOption "hyprpaper wallpaper manager";
       enableFancyEffects = mkEnableOption "GPU-intensive effects";
       keyboardLayerViewer = {
