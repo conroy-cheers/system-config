@@ -580,11 +580,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798120046,
-        "narHash": "sha256-rN+oEogpWOkeSa4KQQwS3oJRLCwS+Rw+jkmcKzhhFk0=",
+        "lastModified": 1798162772,
+        "narHash": "sha256-yuGSnkaAsY1jDiYPzJXxIqbP+m50W/nN+Ico0fXaRA8=",
         "owner": "conroy-cheers",
         "repo": "corncheese-server-config",
-        "rev": "d62286c7e9cf6e3f4d52b7cda5f49ad8ee2a29cd",
+        "rev": "af08c4f9e37386a17ee64e02879855f1ed9197a4",
         "type": "github"
       },
       "original": {
