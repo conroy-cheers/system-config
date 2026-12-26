@@ -2027,7 +2027,7 @@ diff -ruN a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-rep
  	.defer_requests = true,
 diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-power.c
 --- a/drivers/power/supply/macsmc-power.c	2026-12-23 11:35:32.000000000 +1100
-+++ b/drivers/power/supply/macsmc-power.c	2026-12-26 02:28:34.959757792 +1100
++++ b/drivers/power/supply/macsmc-power.c	2026-12-26 13:43:15.441241265 +1100
 @@ -13,6 +13,7 @@
  #include <linux/ctype.h>
  #include <linux/delay.h>
@@ -2095,7 +2095,37 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  
  	struct notifier_block nb;
  	struct work_struct critical_work;
-@@ -1033,6 +1079,7 @@
+@@ -450,14 +496,14 @@
+ 	return behaviours;
+ }
+ 
+-static int macsmc_battery_get_charge_behaviour(struct macsmc_power *power)
++static int macsmc_battery_get_charge_behaviour_locked(struct macsmc_power *power)
+ {
+ 	int ret;
+ 	u8 val8;
+ 	u8 chte_buf[4];
+ 	u16 vu16;
+ 
+-	guard(mutex)(&power->charge_lock);
++	lockdep_assert_held(&power->charge_lock);
+ 
+ 	if (power->has_chie) {
+ 		ret = apple_smc_read_u8(power->smc, SMC_KEY(CHIE), &val8);
+@@ -517,6 +563,12 @@
+ 	return POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+ }
+ 
++static int macsmc_battery_get_charge_behaviour(struct macsmc_power *power)
++{
++	guard(mutex)(&power->charge_lock);
++	return macsmc_battery_get_charge_behaviour_locked(power);
++}
++
+ /*
+  * Let external power in again: clear every key that can cut it. Try them all,
+  * so that a fault on one does not leave another set, and report the first error.
+@@ -1033,6 +1085,7 @@
  
  	switch (psp) {
  	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
@@ -2103,7 +2133,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  		return macsmc_battery_set_charge_behaviour(power, val->intval);
  	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
  		if (val->intval < 0 || val->intval > 100)
-@@ -1125,6 +1172,77 @@
+@@ -1125,6 +1178,77 @@
  	return 0;
  }
  
@@ -2181,7 +2211,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  static ssize_t charge_full_nominal_show(struct device *dev,
  					struct device_attribute *attr,
  					char *buf)
-@@ -1142,11 +1260,734 @@
+@@ -1142,11 +1266,738 @@
  }
  static DEVICE_ATTR_RO(charge_full_nominal);
  
@@ -2822,37 +2852,41 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
 +
 +int macsmc_power_set_thermal_charge_limit(bool throttle)
 +{
-+	struct macsmc_power *power;
++	struct power_supply *batt = NULL;
 +	int cur, ret = 0;
 +
 +	guard(mutex)(&macsmc_power_dbg_lock);
-+	power = g_power;
-+	if (!power || !power->batt)
++	if (!g_power || !g_power->batt)
 +		return -ENODEV;
 +
-+	guard(mutex)(&power->charge_lock);
-+	if (throttle) {
-+		if (power->thermal_charge_throttled)
-+			return 0;
-+		/* Never override explicit user inhibit/force-discharge/auto-discharge */
-+		cur = macsmc_battery_get_charge_behaviour(power);
-+		if (cur != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO)
-+			return 0;
-+		ret = macsmc_battery_set_charge_behaviour(power,
-+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
-+		if (ret >= 0) {
-+			power->thermal_charge_throttled = true;
-+			power_supply_changed(power->batt);
++	scoped_guard(mutex, &g_power->charge_lock) {
++		struct macsmc_power *power = g_power;
++
++		if (throttle) {
++			if (power->thermal_charge_throttled)
++				return 0;
++			/* Never override explicit user inhibit/force-discharge/auto-discharge */
++			cur = macsmc_battery_get_charge_behaviour_locked(power);
++			if (cur != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO)
++				return 0;
++			ret = macsmc_battery_set_charge_behaviour(power,
++				POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
++			if (ret >= 0) {
++				power->thermal_charge_throttled = true;
++				batt = power->batt;
++			}
++		} else {
++			if (!power->thermal_charge_throttled)
++				return 0;
++			power->thermal_charge_throttled = false;
++			ret = macsmc_battery_set_charge_behaviour(power,
++				POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO);
++			if (ret >= 0)
++				batt = power->batt;
 +		}
-+	} else {
-+		if (!power->thermal_charge_throttled)
-+			return 0;
-+		power->thermal_charge_throttled = false;
-+		ret = macsmc_battery_set_charge_behaviour(power,
-+			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO);
-+		if (ret >= 0)
-+			power_supply_changed(power->batt);
 +	}
++	if (batt)
++		power_supply_changed(batt);
 +	return ret < 0 ? ret : 0;
 +}
 +EXPORT_SYMBOL_GPL(macsmc_power_set_thermal_charge_limit);
@@ -2917,7 +2951,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  
  /*
   * PDTR is the power the system takes from the adapter (DC in) now, in watts.
-@@ -1563,11 +2404,75 @@
+@@ -1563,11 +2414,75 @@
  
  		macsmc_battery_init_cells(power);
  
@@ -2993,7 +3027,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  		};
  		/*
  		 * Only expose B0NC where gas-gauge capacities are known to be
-@@ -1577,7 +2482,7 @@
+@@ -1577,7 +2492,7 @@
  		if (power->b0rm_native &&
  		    apple_smc_get_key_info(power->smc, SMC_KEY(B0NC), &info) >= 0 &&
  		    macsmc_b0nc_key_usable(&info))
@@ -3002,7 +3036,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  
  		power->batt = devm_power_supply_register(dev, &power->batt_desc, &psy_cfg);
  		if (IS_ERR(power->batt)) {
-@@ -1620,8 +2525,19 @@
+@@ -1620,8 +2535,19 @@
  		power->ac_desc.properties = props;
  		power->ac_desc.num_properties = nprops;
  
@@ -3022,7 +3056,7 @@ diff -ruN a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-po
  		};
  		power->ac = devm_power_supply_register(dev, &power->ac_desc, &psy_cfg);
  		if (IS_ERR(power->ac)) {
-@@ -1664,6 +2580,14 @@
+@@ -1664,6 +2590,14 @@
  		g_power = NULL;
  	mutex_unlock(&macsmc_power_dbg_lock);
  
