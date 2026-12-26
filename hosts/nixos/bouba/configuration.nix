@@ -29,15 +29,15 @@ in
     enable = true;
     qnnTrackingProfile = "unified";
     qnnHandspotterContext = pkgs.requireFile {
-      name = "handspotter-recurrent-v4-vtcm6-qnn-htp-v75.tar";
-      sha256 = "2124ea85c8e44ee9ec7991406ba744229b51a8e256b3f639362be3c705d9c5fb";
-      message = "Import the v4 on-NPU recurrent Handspotter QNN HTP v75 bundle (hvx_threads=3, vtcm_mb=6) with nix-store --add-fixed sha256 handspotter-recurrent-v4-vtcm6-qnn-htp-v75.tar.";
+      name = "handspotter-v5-2-optb-r34l3-vtcm6-packed1out-v2-qnn-htp-v75.tar";
+      sha256 = "dc7a411f0ebea62c3dae65982e1008c398b3d9a9371d8e9f39046f35691508fb";
+      message = "Import the verified V5.2 Option-B (256x320) ResNet34-L3 on-NPU recurrent Handspotter QNN HTP v75 bundle (hvx_threads=3, vtcm_mb=6, packed1out, ReduceSum-axes12 + fp16-safe) with nix-store --add-fixed sha256 handspotter-v5-2-optb-r34l3-vtcm6-packed1out-v2-qnn-htp-v75.tar.";
     };
   };
   hardware.steam-frame.handTracking = {
     enable = true;
     allowControllers = true;
-    rawElbows = true;
+    rawElbows = false;
     lendCameraBuffers = true;
     body = {
       enable = true;
