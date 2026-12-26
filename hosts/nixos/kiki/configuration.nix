@@ -10,7 +10,7 @@
     "${inputs.aurora}/modules/steam.nix"
     ./hardware-configuration.nix
     ./keyboard.nix
-    ./scx-t8132.nix
+    ./scx-apple-clpc.nix
   ];
 
   andromeda.development = {
@@ -60,7 +60,7 @@
   };
 
   # Aurora's ARM64 Steam client (4 KiB userpages + bundled Aurora-Proton11-9)
-  # and GameMode defaults (leave core placement to scx-t8132 rather than pinning
+  # and GameMode defaults (leave core placement to scx-apple-clpc rather than pinning
   # all game/Wine/FEX helper threads onto P-cores).
   programs.steam = {
     enable = true;

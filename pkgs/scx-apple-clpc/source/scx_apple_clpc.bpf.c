@@ -1,21 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * scx_t8132 - Apple Silicon M4 (J713 / T8132) sched_ext BPF scheduler
+ * scx_apple_clpc - Chip-independent Apple Silicon (M1-M5) sched_ext BPF scheduler
  *
- * Implements AppleT8132CLPC-grounded scheduling on Linux 7.3:
+ * Implements AppleCLPC-grounded scheduling across Base, Pro, Max, and Ultra SoCs
+ * (up to 64 CPUs, 32 P-cores, 16 E-cores, 8 clusters):
  * 1. Asymmetric E-first / P-cluster placement preserving P-cluster idle parking.
- * 2. Exact AppleCLPC Mode 2 P-core thermal rotation (3.50 W engage / 2.50 W
- *    disengage, 10 ms event-driven timer, 250 ms/50 ms residency hysteresis,
- *    non-destructive XNU Edge idle-core eviction).
- * 3. SMC-TO-PPM 0x0c02 (utility_) two-stage throttling (Stage 1 E-cluster
- *    confinement below 15 W; Stage 2 20 ms SFI duty-cycling at/below 2.5 W).
- * 4. Anti-droop schedutil cpuperf handoff with J713's 10 ms downward filter.
+ * 2. General N-P-core AppleCLPC Mode 2 thermal rotation with multi-cluster
+ *    thermal spreading, energy-weighted residency, and runtime-loaded ADT thresholds.
+ * 3. SMC-TO-PPM 0x0c02 (utility_) & 0x0c03 (background_) two-stage PI + SFI throttling.
+ * 4. Anti-droop schedutil cpuperf handoff with runtime-loaded downward filter TC.
+ * 5. Versioned v2 kernel-direct 4 ms telemetry push via ARM64 fentry trampoline.
  */
 
-#include "scx_t8132_vmlinux.h"
+#include "scx_apple_clpc_vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
-#include "scx_t8132_common.h"
+#include "scx_apple_clpc_common.h"
 
 #define BPF_STRUCT_OPS(name, args...) \
 	SEC("struct_ops/" #name) BPF_PROG(name, ##args)
@@ -28,24 +28,35 @@ char _license[] SEC("license") = "GPL";
 const volatile u32 nr_cpus = 10;
 const volatile u32 nr_p_cpus = 4;
 const volatile u32 nr_e_cpus = 6;
-const volatile u32 p_cpus[SCX_T8132_MAX_P_CPUS] = {0, 7, 8, 9};
-const volatile u32 e_cpus[SCX_T8132_MAX_E_CPUS] = {1, 2, 3, 4, 5, 6};
-const volatile u32 p_cpu_mask = (1U << 0) | (1U << 7) | (1U << 8) | (1U << 9);
-const volatile u32 e_cpu_mask = (1U << 1) | (1U << 2) | (1U << 3) |
-				(1U << 4) | (1U << 5) | (1U << 6);
-const volatile s32 cpu_to_p_idx[SCX_T8132_MAX_CPUS] = {
-	0, -1, -1, -1, -1, -1, -1, 1, 2, 3, -1, -1, -1, -1, -1, -1
+const volatile u32 nr_p_clusters = 1;
+const volatile u32 p_cpus[SCX_APPLE_MAX_P_CPUS] = {0, 7, 8, 9};
+const volatile u32 e_cpus[SCX_APPLE_MAX_E_CPUS] = {1, 2, 3, 4, 5, 6};
+const volatile u64 p_cpu_mask = (1ULL << 0) | (1ULL << 7) | (1ULL << 8) | (1ULL << 9);
+const volatile u64 e_cpu_mask = (1ULL << 1) | (1ULL << 2) | (1ULL << 3) |
+				(1ULL << 4) | (1ULL << 5) | (1ULL << 6);
+const volatile s32 cpu_to_p_idx[SCX_APPLE_MAX_CPUS] = {
+	0, -1, -1, -1, -1, -1, -1, 1, 2, 3
+};
+const volatile u8 cpu_cluster[SCX_APPLE_MAX_CPUS] = {
+	1, 0, 0, 0, 0, 0, 0, 1, 1, 1
 };
 const volatile u32 e_cap = 488;
 const volatile u32 p_cap = 1024;
-const volatile u32 e_util_thresh = 380;		/* ~78% of E-core capacity */
+const volatile u32 e_util_thresh = 380;
 
-/* Live mutable telemetry (written by userspace loader) and stats (read by loader) */
-struct scx_t8132_telem telem;
-struct scx_t8132_stats stats;
+/* Runtime board calibration loaded from apple_pmp_thermal policy_cfg into .rodata */
+const volatile u32 cfg_rot_engage_mw = ROT_ENGAGE_MW;
+const volatile u32 cfg_rot_disengage_mw = ROT_DISENGAGE_MW;
+const volatile u32 cfg_rot_min_cores = 2;
+const volatile u32 cfg_util_target_mw = UTIL_STAGE1_MW;
+const volatile u64 cfg_perf_decay_tc_ns = PERF_DECAY_TC_NS;
 
-/* Dynamic online CPU bitmask */
-static u32 online_mask = 0x3ff;
+/* Live mutable telemetry and stats */
+struct scx_apple_telem telem;
+struct scx_apple_stats stats;
+
+/* Dynamic online CPU bitmask (64-bit) */
+static u64 online_mask = ~0ULL;
 
 /* Per-DSQ virtual time clocks (E, P, UTIL, BG) */
 static u64 dsq_vtime[4];
@@ -89,26 +100,26 @@ struct {
 	__type(value, struct task_ctx);
 } task_ctx_map SEC(".maps");
 
-/* Per-P-core Mode 2 state */
+/* Per-P-core Mode 2 state (up to 32 P-cores) */
 static u64 p_running_mask;				/* bit i -> p_cpus[i] active */
-static u64 p_run_since_ns[SCX_T8132_MAX_P_CPUS];	/* last residency account timestamp */
-static u64 p_residency_ns[SCX_T8132_MAX_P_CPUS];	/* cumulative residency since engage */
+static u64 p_run_since_ns[SCX_APPLE_MAX_P_CPUS];	/* last residency account timestamp */
+static u64 p_residency_ns[SCX_APPLE_MAX_P_CPUS];	/* cumulative residency since engage */
 static volatile u32 rot_engaged;
-static volatile u32 pref_p_mask;			/* bit i -> p_cpus[i] preferred */
-static volatile u32 migr_p_mask;			/* bit i -> p_cpus[i] migrating */
+static volatile u64 pref_p_mask;			/* bit i -> p_cpus[i] preferred */
+static volatile u64 migr_p_mask;			/* bit i -> p_cpus[i] migrating */
 static u32 rot_p_mw_filt;				/* 50 ms LPF (cpu-rot-cluster-pwr-tc) */
 static u64 rot_p_mw_ts;
 static u32 rr_p_cursor;
 static u32 rr_e_cursor;
 
-/* Per-CPU schedutil perf tracking with 10 ms downward filter */
-static u32 cpu_perf_cur[SCX_T8132_MAX_CPUS];
-static u64 cpu_perf_ts[SCX_T8132_MAX_CPUS];
+/* Per-CPU schedutil perf tracking with downward filter */
+static u32 cpu_perf_cur[SCX_APPLE_MAX_CPUS];
+static u64 cpu_perf_ts[SCX_APPLE_MAX_CPUS];
 
 /* SFI Stage 2 + CLPC PI utility (0x0c02) & background (0x0c03) & core-mask holdoff */
 static volatile u32 sfi_paused;
 static volatile u32 bg_sfi_paused;
-static volatile u32 active_p_cap = 4;
+static volatile u32 active_p_cap = SCX_APPLE_MAX_P_CPUS;
 static u64 core_mask_last_change_ns;
 static u64 sfi_window_start_ns;
 static u64 bg_sfi_window_start_ns;
@@ -123,7 +134,7 @@ static __always_inline u32 popcount_p_mask(u64 mask)
 {
 	u32 cnt = 0, i;
 
-	for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
+	for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
 		if (i >= nr_p_cpus)
 			break;
 		if (mask & (1ULL << i))
@@ -134,14 +145,19 @@ static __always_inline u32 popcount_p_mask(u64 mask)
 
 static __always_inline bool is_p_cpu(s32 cpu)
 {
-	return cpu >= 0 && cpu < SCX_T8132_MAX_CPUS &&
-	       (p_cpu_mask & (1U << cpu));
+	return cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS &&
+	       (p_cpu_mask & (1ULL << (u32)cpu));
 }
 
 static __always_inline bool is_e_cpu(s32 cpu)
 {
-	return cpu >= 0 && cpu < SCX_T8132_MAX_CPUS &&
-	       (e_cpu_mask & (1U << cpu));
+	return cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS &&
+	       (e_cpu_mask & (1ULL << (u32)cpu));
+}
+
+static __always_inline bool cpu_is_online(u32 cpu)
+{
+	return cpu < SCX_APPLE_MAX_CPUS && (online_mask & (1ULL << cpu));
 }
 
 static __always_inline bool vtime_before(u64 a, u64 b)
@@ -154,8 +170,8 @@ static __always_inline u32 effective_util_mw(u64 now)
 	u64 ts = telem.update_ns;
 
 	if (!ts || now - ts > TELEM_STALE_NS)
-		return 30000;	/* fail-open on stale telemetry */
-	return telem.util_mw ? telem.util_mw : 30000;
+		return 100000;	/* fail-open on stale telemetry */
+	return telem.util_mw ? telem.util_mw : 100000;
 }
 
 static __always_inline u32 effective_bg_mw(u64 now)
@@ -164,8 +180,8 @@ static __always_inline u32 effective_bg_mw(u64 now)
 	u32 u_mw;
 
 	if (!ts || now - ts > TELEM_STALE_NS)
-		return 30000;
-	u_mw = telem.util_mw ? telem.util_mw : 30000;
+		return 100000;
+	u_mw = telem.util_mw ? telem.util_mw : 100000;
 	if (telem.bg_mw && telem.bg_mw < u_mw)
 		return telem.bg_mw;
 	return u_mw;
@@ -215,32 +231,26 @@ static __always_inline void arm_rot_timer(void)
 		__sync_lock_test_and_set(&timer_armed, 0);
 }
 
-/* Estimate P-cluster mW from active P-cores * current OPP power (anchored to PP0b) */
+/* Estimate P-cluster mW from active P-cores * current OPP power (anchored to telemetry) */
 static __always_inline u32 estimate_p_cluster_mw(u64 now)
 {
-	u32 active_p = 0, opp_mw = 0, est_mw = 0, i;
+	u32 active_p = popcount_p_mask(p_running_mask);
+	u32 opp_mw = 0, est_mw = 0;
 	u32 cur_perf = 0;
 
-	for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
-		if (i >= nr_p_cpus)
-			break;
-		if (p_running_mask & (1ULL << i))
-			active_p++;
-	}
-	if (active_p > 0) {
+	if (active_p > 0 && nr_p_cpus > 0) {
 		u32 p0 = p_cpus[0];
 
-		if (p0 < SCX_T8132_MAX_CPUS)
+		if (p0 < SCX_APPLE_MAX_CPUS)
 			cur_perf = scx_bpf_cpuperf_cur(p0);
-		if (telem.nr_p_opps > 0 && telem.nr_p_opps <= SCX_T8132_MAX_OPPS) {
+		if (telem.nr_p_opps > 0 && telem.nr_p_opps <= SCX_APPLE_MAX_OPPS) {
 			u32 idx = (cur_perf * (telem.nr_p_opps - 1)) / SCX_CPUPERF_ONE;
 
 			if (idx >= telem.nr_p_opps)
 				idx = telem.nr_p_opps - 1;
-			if (idx < SCX_T8132_MAX_OPPS)
+			if (idx < SCX_APPLE_MAX_OPPS)
 				opp_mw = telem.p_opp_mw[idx];
 		} else {
-			/* Fallback quadratic approximation for M4 P-core (279..5006 mW) */
 			opp_mw = 279 + ((cur_perf * cur_perf) >> 8);
 		}
 		est_mw = active_p * opp_mw;
@@ -257,25 +267,23 @@ static __always_inline u32 estimate_p_cluster_mw(u64 now)
 static __always_inline void update_cpuperf(s32 cpu, u32 target_perf, u64 now)
 {
 	u32 cur, next;
-	u64 dt;
+	u64 dt, tc = cfg_perf_decay_tc_ns ? cfg_perf_decay_tc_ns : PERF_DECAY_TC_NS;
 
-	if (cpu < 0 || cpu >= SCX_T8132_MAX_CPUS)
+	if (cpu < 0 || cpu >= SCX_APPLE_MAX_CPUS)
 		return;
 	if (target_perf > SCX_CPUPERF_ONE)
 		target_perf = SCX_CPUPERF_ONE;
 
 	cur = cpu_perf_cur[cpu];
 	if (target_perf >= cur) {
-		/* Instant upward ramp (anti-droop on rotation handoff) */
 		next = target_perf;
 	} else {
-		dt = cpu_perf_ts[cpu] ? now - cpu_perf_ts[cpu] : PERF_DECAY_TC_NS;
-		if (dt >= PERF_DECAY_TC_NS * 4) {
+		dt = cpu_perf_ts[cpu] ? now - cpu_perf_ts[cpu] : tc;
+		if (dt >= tc * 4) {
 			next = target_perf;
 		} else {
-			/* 1st-order LPF matching J713 cpu-perf-cnt-filter-tc-down (10 ms) */
 			u64 diff = cur - target_perf;
-			u64 step = (diff * dt) / (PERF_DECAY_TC_NS + dt);
+			u64 step = (diff * dt) / (tc + dt);
 
 			if (!step && cur > target_perf)
 				step = 1;
@@ -289,15 +297,17 @@ static __always_inline void update_cpuperf(s32 cpu, u32 target_perf, u64 now)
 
 /*
  * Event-driven 10 ms callback:
- * 1. Accrues active P-core runtime residency for continuous non-switching loops.
- * 2. Runs AppleCLPC Mode 2 engage/disengage + preferred/migration bitmasks.
- * 3. Runs SMC 0x0c02 Stage 2 SFI window gating.
- * 4. Self-disarms when P-cluster is idle and SFI is inactive (0 Hz at idle).
+ * 1. Accrues energy-weighted active P-core runtime residency across 2..32 P-cores.
+ * 2. Runs general O(N) AppleCLPC Mode 2 engage/disengage + preferred/migration bitmasks.
+ * 3. Enforces CLPC recommended P-core count with 10 ms raise holdoff.
+ * 4. Runs SMC 0x0c02 (utility_) & 0x0c03 (background_) PI + SFI window gating.
+ * 5. Self-disarms at 0 Hz when P-cluster is idle and SFI is inactive.
  */
 static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 {
 	u64 now = bpf_ktime_get_ns();
 	u32 p_mw, u_mw, i;
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
 	bool need_rearm = false;
 
 	__sync_fetch_and_add(&stats.nr_timer_ticks, 1);
@@ -308,9 +318,10 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		bool hw_pcore = telem.update_ns && now - telem.update_ns <= TELEM_STALE_NS;
 
 		if (hw_pcore) {
-			for (i = 0; i < 4; i++) {
-				if (i < nr_p_cpus && (p_running_mask & (1ULL << i)) &&
-				    telem.pcore_mw[i] > 0) {
+			for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
+				if (i >= nr_p_cpus)
+					break;
+				if ((p_running_mask & (1ULL << i)) && telem.pcore_mw[i] > 0) {
 					pcore_sum += telem.pcore_mw[i];
 					pcore_cnt++;
 				}
@@ -318,7 +329,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 			if (pcore_cnt > 0)
 				pcore_avg = pcore_sum / pcore_cnt;
 		}
-		for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
+		for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
 			if (i >= nr_p_cpus)
 				break;
 			if (p_running_mask & (1ULL << i)) {
@@ -328,9 +339,9 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 					u64 delta = now - prev;
 
 					if (delta < 100000000ULL) {
-						/* Weight residency by real hardware per-core mW (0.5x..2.0x) */
-						if (pcore_avg >= 250 && i < 4 && telem.pcore_mw[i] > 0) {
-							u64 w = ((u64)telem.pcore_mw[i] * 1024ULL) / pcore_avg;
+						if (pcore_avg >= 250 && telem.pcore_mw[i] > 0) {
+							u64 w = ((u64)telem.pcore_mw[i] * 1024ULL) /
+								pcore_avg;
 
 							if (w < 512ULL)
 								w = 512ULL;
@@ -346,7 +357,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		}
 	}
 
-	/* 2. Mode 2 engage / disengage (3.50 W engage, 2.50 W disengage, 50 ms LPF) */
+	/* 2. Mode 2 engage / disengage using runtime-calibrated thresholds */
 	p_mw = estimate_p_cluster_mw(now);
 	{
 		u64 dt = rot_p_mw_ts && now > rot_p_mw_ts ?
@@ -367,61 +378,73 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 	}
 	stats.est_p_mw = rot_p_mw_filt;
 
-	if (!rot_engaged && (rot_p_mw_filt > ROT_ENGAGE_MW ||
-	    (telem.update_ns && now - telem.update_ns <= TELEM_STALE_NS && telem.high_e))) {
-		for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++)
+	if (!rot_engaged && nr_p_cpus >= cfg_rot_min_cores &&
+	    (rot_p_mw_filt > cfg_rot_engage_mw ||
+	     (telem.update_ns && now - telem.update_ns <= TELEM_STALE_NS && telem.high_e))) {
+		for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
+			if (i >= nr_p_cpus)
+				break;
 			p_residency_ns[i] = 0;
+		}
 		pref_p_mask = 0;
 		migr_p_mask = 0;
 		rot_engaged = 1;
 		__sync_fetch_and_add(&stats.nr_rot_engages, 1);
-	} else if (rot_engaged && rot_p_mw_filt < ROT_DISENGAGE_MW) {
+	} else if (rot_engaged && rot_p_mw_filt < cfg_rot_disengage_mw) {
 		rot_engaged = 0;
 		pref_p_mask = 0;
 		migr_p_mask = 0;
 		__sync_fetch_and_add(&stats.nr_rot_disengages, 1);
 	}
 
-	/* 3. Compute preferred_bitmask and migration_bitmask (exact AppleCLPC Mode 2) */
+	/* 3. General O(N) preferred_bitmask and migration_bitmask (2..32 P-cores) */
 	if (rot_engaged && nr_p_cpus >= 2) {
-		u64 r[4] = {0, 0, 0, 0};
-		u64 s[4];
-		u64 r_min, r_med, tmp;
-		u32 new_migr = 0, new_pref = 0;
+		u64 r_min = ~0ULL;
+		u64 r_sum = 0;
+		u32 r_cnt = 0;
+		u64 r_avg;
+		u64 new_migr = 0, new_pref = 0;
 
-		for (i = 0; i < 4; i++) {
-			if (i < nr_p_cpus) {
-				r[i] = p_residency_ns[i];
-				stats.p_residency_ns[i] = r[i];
-			}
-			s[i] = r[i];
-		}
-
-		/* 4-element sorting network (5 compare-swaps, zero loops for verifier) */
-		if (s[0] > s[1]) { tmp = s[0]; s[0] = s[1]; s[1] = tmp; }
-		if (s[2] > s[3]) { tmp = s[2]; s[2] = s[3]; s[3] = tmp; }
-		if (s[0] > s[2]) { tmp = s[0]; s[0] = s[2]; s[2] = tmp; }
-		if (s[1] > s[3]) { tmp = s[1]; s[1] = s[3]; s[3] = tmp; }
-		if (s[1] > s[2]) { tmp = s[1]; s[1] = s[2]; s[2] = tmp; }
-
-		r_min = s[0];
-		r_med = (s[1] + s[2]) >> 1;
-
-		for (i = 0; i < 4; i++) {
-			u64 delta;
+		for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
+			u64 rv;
+			u32 c;
 
 			if (i >= nr_p_cpus)
 				break;
-			delta = r[i] > r_min ? r[i] - r_min : 0;
-			if (!(migr_p_mask & (1U << i))) {
-				if (delta >= ROT_DELTA_SET_NS)
-					new_migr |= (1U << i);
-			} else {
-				if (delta > ROT_DELTA_CLEAR_NS)
-					new_migr |= (1U << i);
+			rv = p_residency_ns[i];
+			stats.p_residency_ns[i] = rv;
+			c = p_cpus[i];
+			if (!cpu_is_online(c))
+				continue;
+			if (rv < r_min)
+				r_min = rv;
+			r_sum += rv;
+			r_cnt++;
+		}
+
+		if (r_cnt > 0 && r_min != ~0ULL) {
+			r_avg = r_sum / r_cnt;
+			for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
+				u64 rv, delta;
+				u32 c;
+
+				if (i >= nr_p_cpus)
+					break;
+				c = p_cpus[i];
+				if (!cpu_is_online(c))
+					continue;
+				rv = p_residency_ns[i];
+				delta = rv > r_min ? rv - r_min : 0;
+				if (!(migr_p_mask & (1ULL << i))) {
+					if (delta >= ROT_DELTA_SET_NS)
+						new_migr |= (1ULL << i);
+				} else {
+					if (delta > ROT_DELTA_CLEAR_NS)
+						new_migr |= (1ULL << i);
+				}
+				if (rv <= r_avg)
+					new_pref |= (1ULL << i);
 			}
-			if (r[i] <= r_med)
-				new_pref |= (1U << i);
 		}
 		new_pref &= ~new_migr;
 		migr_p_mask = new_migr;
@@ -436,6 +459,8 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 	{
 		u32 target_p = nr_p_cpus;
 
+		if (active_p_cap > nr_p_cpus)
+			active_p_cap = nr_p_cpus;
 		if (telem.update_ns && now - telem.update_ns <= TELEM_STALE_NS &&
 		    telem.rec_p_cores > 0 && telem.rec_p_cores < nr_p_cpus)
 			target_p = telem.rec_p_cores;
@@ -451,16 +476,9 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		stats.active_p_cap = active_p_cap;
 	}
 
-	/*
-	 * 4. AppleT8132CLPC exact PI utility limiter (0x0c02):
-	 *    target = min(UTIL_STAGE1_MW = 16.0 W, 0x0c02)
-	 *    kp = 0.050/W (50,000 ppm/W), ki = 0.0363/(W*s) (36,300 ppm/(W*s))
-	 *    Stage 0 (effort >= 90%): open (E-first, P can help when idle)
-	 *    Stage 1 (50% <= effort < 90%): strict E-cluster confinement
-	 *    Stage 2 (effort < 50%): smooth 20 ms SFI duty-cycling (20% floor)
-	 */
+	/* 4. AppleCLPC PI utility limiter (0x0c02) */
 	u_mw = effective_util_mw(now);
-	if (u_mw >= UTIL_STAGE1_MW && util_effort >= UTIL_EFFORT_ONE) {
+	if (u_mw >= util_tgt_cfg && util_effort >= UTIL_EFFORT_ONE) {
 		util_pi_i = UTIL_EFFORT_ONE;
 		util_effort = UTIL_EFFORT_ONE;
 		util_pi_last_ns = now;
@@ -468,8 +486,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		stats.util_effort = util_effort;
 		sfi_paused = 0;
 	} else {
-		u32 target_u = u_mw < UTIL_STAGE1_MW ? u_mw : UTIL_STAGE1_MW;
-		/* Measure discretionary power: E-cluster + P-cluster when open */
+		u32 target_u = u_mw < util_tgt_cfg ? u_mw : util_tgt_cfg;
 		u32 meas_u = telem.e_mw + (stats.util_stage == 0 ? telem.p_mw : 0);
 		s64 err_mw = (s64)target_u - (s64)meas_u;
 		u64 dt_ms = util_pi_last_ns && now > util_pi_last_ns ?
@@ -504,18 +521,16 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		util_effort = (u32)eff;
 		stats.util_effort = util_effort;
 
-		if (u_mw >= UTIL_STAGE1_MW && util_effort >= 900000) {
+		if (u_mw >= util_tgt_cfg && util_effort >= 900000) {
 			stats.util_stage = 0;
 			sfi_paused = 0;
 		} else if (util_effort >= 500000 &&
 			   !(u_mw <= UTIL_STAGE2_MW && telem.e_mw > u_mw)) {
-			/* Stage 1: confine DSQ_UTIL strictly to E-cluster */
 			stats.util_stage = 1;
 			sfi_paused = 0;
 			if (util_effort < UTIL_EFFORT_ONE)
 				need_rearm = true;
 		} else {
-			/* Stage 2: proportional 20 ms SFI duty-cycling (20% floor) */
 			u64 elapsed, on_ns;
 			u32 was_paused = sfi_paused;
 
@@ -532,7 +547,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 			if (elapsed < on_ns) {
 				sfi_paused = 0;
 				if (was_paused && scx_bpf_dsq_nr_queued(DSQ_UTIL) > 0) {
-					for (i = 0; i < SCX_T8132_MAX_E_CPUS; i++) {
+					for (i = 0; i < SCX_APPLE_MAX_E_CPUS; i++) {
 						if (i >= nr_e_cpus)
 							break;
 						scx_bpf_kick_cpu(e_cpus[i], SCX_KICK_IDLE);
@@ -547,14 +562,11 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		}
 	}
 
-	/*
-	 * 5. AppleT8132CLPC separate 0x0c03 (background_) PI + SFI lane
-	 *    (_sched_perfcontrol_sfi_set_bg_offtime equivalent).
-	 */
+	/* 5. AppleCLPC separate 0x0c03 (background_) PI + SFI lane */
 	{
 		u32 b_mw = effective_bg_mw(now);
 
-		if (b_mw >= UTIL_STAGE1_MW && bg_effort >= UTIL_EFFORT_ONE) {
+		if (b_mw >= util_tgt_cfg && bg_effort >= UTIL_EFFORT_ONE) {
 			bg_pi_i = UTIL_EFFORT_ONE;
 			bg_effort = UTIL_EFFORT_ONE;
 			bg_pi_last_ns = now;
@@ -562,7 +574,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 			stats.bg_effort = bg_effort;
 			bg_sfi_paused = 0;
 		} else {
-			u32 target_b = b_mw < UTIL_STAGE1_MW ? b_mw : UTIL_STAGE1_MW;
+			u32 target_b = b_mw < util_tgt_cfg ? b_mw : util_tgt_cfg;
 			u32 meas_b = telem.e_mw + (stats.bg_stage == 0 ? telem.p_mw : 0);
 			s64 err_mw = (s64)target_b - (s64)meas_b;
 			u64 dt_ms = bg_pi_last_ns && now > bg_pi_last_ns ?
@@ -596,7 +608,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 			bg_effort = (u32)eff;
 			stats.bg_effort = bg_effort;
 
-			if (b_mw >= UTIL_STAGE1_MW && bg_effort >= 900000) {
+			if (b_mw >= util_tgt_cfg && bg_effort >= 900000) {
 				stats.bg_stage = 0;
 				bg_sfi_paused = 0;
 			} else if (bg_effort >= 500000 &&
@@ -623,7 +635,7 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 				if (elapsed < on_ns) {
 					bg_sfi_paused = 0;
 					if (was_paused && scx_bpf_dsq_nr_queued(DSQ_BG) > 0) {
-						for (i = 0; i < SCX_T8132_MAX_E_CPUS; i++) {
+						for (i = 0; i < SCX_APPLE_MAX_E_CPUS; i++) {
 							if (i >= nr_e_cpus)
 								break;
 							scx_bpf_kick_cpu(e_cpus[i], SCX_KICK_IDLE);
@@ -639,13 +651,11 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 		}
 	}
 
-	/* Keep timer running only while P-cores are active, rotation engaged, or SFI active */
 	if (p_running_mask || rot_engaged || need_rearm) {
 		bpf_timer_start(&elem->timer, ROT_INTERVAL_NS, 0);
 		return 0;
 	}
 
-	/* Self-disarm at 0 Hz idle; re-check after release to close arming race */
 	__sync_lock_test_and_set(&timer_armed, 0);
 	if (p_running_mask || rot_engaged)
 		arm_rot_timer();
@@ -654,60 +664,72 @@ static int rot_timer_cb(void *map, int *key, struct rot_timer_elem *elem)
 
 static __always_inline bool has_allowed_e(struct task_struct *p);
 
-/* Pick an idle P-core honoring AppleCLPC Mode 2 + recommended P-core cap */
+/*
+ * Pick an idle P-core honoring AppleCLPC Mode 2, multi-cluster thermal
+ * spreading on Pro/Max/Ultra, and recommended P-core consolidation cap.
+ */
 static __always_inline s32 pick_idle_p_cpu(struct task_struct *p, s32 prev_cpu)
 {
 	u32 start = __sync_fetch_and_add(&rr_p_cursor, 1);
 	u32 pass, i;
+	bool prev_hot = false;
+	u8 prev_cl = 0xff;
 
-	/* Honor CLPC core consolidation (cpu-power-limit-rm-cores) if task can use E-cores */
 	if (active_p_cap < nr_p_cpus && popcount_p_mask(p_running_mask) >= active_p_cap &&
 	    has_allowed_e(p))
 		return -1;
 
-	/* Fast path: keep prev_cpu if it's an idle preferred P-core */
-	if (is_p_cpu(prev_cpu) && (online_mask & (1U << prev_cpu)) &&
-	    bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr)) {
-		s32 idx = cpu_to_p_idx[prev_cpu];
+	if (is_p_cpu(prev_cpu) && cpu_is_online((u32)prev_cpu)) {
+		s32 idx = cpu_to_p_idx[(u32)prev_cpu];
 
-		if (idx >= 0 && idx < SCX_T8132_MAX_P_CPUS) {
-			bool ok = !rot_engaged || (pref_p_mask & (1U << idx));
+		prev_cl = cpu_cluster[(u32)prev_cpu];
+		if (idx >= 0 && idx < SCX_APPLE_MAX_P_CPUS) {
+			bool ok = !rot_engaged || (pref_p_mask & (1ULL << idx));
 
-			if (ok && scx_bpf_test_and_clear_cpu_idle(prev_cpu))
+			prev_hot = rot_engaged && (migr_p_mask & (1ULL << idx));
+			if (ok && bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
+			    scx_bpf_test_and_clear_cpu_idle(prev_cpu))
 				return prev_cpu;
 		}
 	}
 
 	/*
-	 * 3-pass XNU Edge priority:
-	 * pass 0: preferred_bitmask (when rotation engaged)
-	 * pass 1: ~migration_bitmask
-	 * pass 2: any idle P-core (non-destructive fallback for 3-4 threads)
+	 * 4-pass multi-cluster XNU Edge priority:
+	 * pass 0: preferred_bitmask in a DIFFERENT P-cluster when evicting hot P-core (Pro/Max/Ultra)
+	 * pass 1: preferred_bitmask (any P-cluster)
+	 * pass 2: ~migration_bitmask
+	 * pass 3: any idle P-core (non-destructive fallback)
 	 */
-	for (pass = 0; pass < 3; pass++) {
-		if (pass == 0 && (!rot_engaged || !pref_p_mask))
+	for (pass = 0; pass < 4; pass++) {
+		if (pass == 0 && (!prev_hot || nr_p_clusters <= 1 || !pref_p_mask))
 			continue;
-		if (pass == 1 && !rot_engaged)
+		if (pass == 1 && (!rot_engaged || !pref_p_mask))
 			continue;
-		for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
+		if (pass == 2 && !rot_engaged)
+			continue;
+		for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
 			u32 idx, c;
 
 			if (i >= nr_p_cpus)
 				break;
 			idx = (start + i) % nr_p_cpus;
-			if (idx >= SCX_T8132_MAX_P_CPUS)
+			if (idx >= SCX_APPLE_MAX_P_CPUS)
 				continue;
-			if (pass == 0 && !(pref_p_mask & (1U << idx)))
+			if ((pass == 0 || pass == 1) && !(pref_p_mask & (1ULL << idx)))
 				continue;
-			if (pass == 1 && (migr_p_mask & (1U << idx)))
+			if (pass == 2 && (migr_p_mask & (1ULL << idx)))
 				continue;
 			c = p_cpus[idx];
-			if (c >= SCX_T8132_MAX_CPUS || !(online_mask & (1U << c)))
+			if (!cpu_is_online(c))
+				continue;
+			if (pass == 0 && cpu_cluster[c] == prev_cl)
 				continue;
 			if (!bpf_cpumask_test_cpu(c, p->cpus_ptr))
 				continue;
 			if (scx_bpf_test_and_clear_cpu_idle(c)) {
 				if (pass == 0)
+					__sync_fetch_and_add(&stats.nr_rot_xcluster_picks, 1);
+				else if (pass == 1)
 					__sync_fetch_and_add(&stats.nr_rot_pref_picks, 1);
 				return c;
 			}
@@ -721,21 +743,21 @@ static __always_inline s32 pick_idle_e_cpu(struct task_struct *p, s32 prev_cpu)
 	u32 start = __sync_fetch_and_add(&rr_e_cursor, 1);
 	u32 i;
 
-	if (is_e_cpu(prev_cpu) && (online_mask & (1U << prev_cpu)) &&
+	if (is_e_cpu(prev_cpu) && cpu_is_online((u32)prev_cpu) &&
 	    bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
 	    scx_bpf_test_and_clear_cpu_idle(prev_cpu))
 		return prev_cpu;
 
-	for (i = 0; i < SCX_T8132_MAX_E_CPUS; i++) {
+	for (i = 0; i < SCX_APPLE_MAX_E_CPUS; i++) {
 		u32 idx, c;
 
 		if (i >= nr_e_cpus)
 			break;
 		idx = (start + i) % nr_e_cpus;
-		if (idx >= SCX_T8132_MAX_E_CPUS)
+		if (idx >= SCX_APPLE_MAX_E_CPUS)
 			continue;
 		c = e_cpus[idx];
-		if (c >= SCX_T8132_MAX_CPUS || !(online_mask & (1U << c)))
+		if (!cpu_is_online(c))
 			continue;
 		if (!bpf_cpumask_test_cpu(c, p->cpus_ptr))
 			continue;
@@ -749,14 +771,13 @@ static __always_inline bool has_allowed_p(struct task_struct *p)
 {
 	u32 i;
 
-	for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
+	for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
 		u32 c;
 
 		if (i >= nr_p_cpus)
 			break;
 		c = p_cpus[i];
-		if (c < SCX_T8132_MAX_CPUS && (online_mask & (1U << c)) &&
-		    bpf_cpumask_test_cpu(c, p->cpus_ptr))
+		if (cpu_is_online(c) && bpf_cpumask_test_cpu(c, p->cpus_ptr))
 			return true;
 	}
 	return false;
@@ -766,14 +787,13 @@ static __always_inline bool has_allowed_e(struct task_struct *p)
 {
 	u32 i;
 
-	for (i = 0; i < SCX_T8132_MAX_E_CPUS; i++) {
+	for (i = 0; i < SCX_APPLE_MAX_E_CPUS; i++) {
 		u32 c;
 
 		if (i >= nr_e_cpus)
 			break;
 		c = e_cpus[i];
-		if (c < SCX_T8132_MAX_CPUS && (online_mask & (1U << c)) &&
-		    bpf_cpumask_test_cpu(c, p->cpus_ptr))
+		if (cpu_is_online(c) && bpf_cpumask_test_cpu(c, p->cpus_ptr))
 			return true;
 	}
 	return false;
@@ -788,15 +808,15 @@ static __always_inline bool has_idle_non_migr_p(struct task_struct *p)
 	if (!idle_mask)
 		return false;
 
-	for (i = 0; i < SCX_T8132_MAX_P_CPUS; i++) {
+	for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
 		u32 c;
 
 		if (i >= nr_p_cpus)
 			break;
-		if (migr_p_mask & (1U << i))
+		if (migr_p_mask & (1ULL << i))
 			continue;
 		c = p_cpus[i];
-		if (c >= SCX_T8132_MAX_CPUS || !(online_mask & (1U << c)))
+		if (!cpu_is_online(c))
 			continue;
 		if (bpf_cpumask_test_cpu(c, idle_mask) &&
 		    bpf_cpumask_test_cpu(c, p->cpus_ptr)) {
@@ -812,27 +832,20 @@ static __always_inline bool task_wants_p_core(struct task_struct *p,
 					      struct task_ctx *tctx,
 					      u64 wake_flags)
 {
-	u64 now = bpf_ktime_get_ns();
-
 	if (!has_allowed_p(p))
 		return false;
 	if (!has_allowed_e(p))
 		return true;
 
-	if (tctx && tctx->task_class != TASK_CLASS_NORMAL) {
-		/* Utility (0x0c02) and Background (0x0c03) always prefer E-cluster first */
+	if (tctx && tctx->task_class != TASK_CLASS_NORMAL)
 		return false;
-	}
 
-	/* Under macOS Low Power Mode, raise E->P promotion bar to keep work on E-cores */
 	if (telem.low_power && tctx && tctx->util_ewma < 768)
 		return false;
 
-	/* Promote heavy tasks (>= 78% of E-core capacity) to P-cores */
 	if (tctx && tctx->util_ewma >= e_util_thresh)
 		return true;
 
-	/* Interactive sync wakees from a P-core waker stay on P-cluster if non-trivial */
 	if ((wake_flags & SCX_WAKE_SYNC) && tctx && tctx->util_ewma >= 256 &&
 	    is_p_cpu(bpf_get_smp_processor_id()))
 		return true;
@@ -840,11 +853,12 @@ static __always_inline bool task_wants_p_core(struct task_struct *p,
 	return false;
 }
 
-s32 BPF_STRUCT_OPS(t8132_select_cpu, struct task_struct *p, s32 prev_cpu,
+s32 BPF_STRUCT_OPS(apple_clpc_select_cpu, struct task_struct *p, s32 prev_cpu,
 		   u64 wake_flags)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	u64 now = bpf_ktime_get_ns();
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
 	s32 cpu = -1;
 	bool wants_p;
 
@@ -853,7 +867,6 @@ s32 BPF_STRUCT_OPS(t8132_select_cpu, struct task_struct *p, s32 prev_cpu,
 		tctx->wake_urgent = (wake_flags & SCX_WAKE_SYNC) ? 1 : 0;
 	}
 
-	/* Per-CPU pinned tasks stay on prev_cpu (sched_ext handles real migration_disabled automatically) */
 	if (p->nr_cpus_allowed == 1) {
 		if (scx_bpf_test_and_clear_cpu_idle(prev_cpu)) {
 			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, SLICE_E_NS, 0);
@@ -862,7 +875,6 @@ s32 BPF_STRUCT_OPS(t8132_select_cpu, struct task_struct *p, s32 prev_cpu,
 		return prev_cpu;
 	}
 
-	/* Under Stage 2 SFI pause, don't direct-dispatch utility/background tasks */
 	if (tctx) {
 		if (tctx->task_class == TASK_CLASS_UTIL && sfi_paused)
 			return prev_cpu;
@@ -876,14 +888,13 @@ s32 BPF_STRUCT_OPS(t8132_select_cpu, struct task_struct *p, s32 prev_cpu,
 		if (cpu < 0)
 			cpu = pick_idle_e_cpu(p, prev_cpu);
 	} else {
-		/* E-first low-util placement keeps P-cluster parked at idle */
 		cpu = pick_idle_e_cpu(p, prev_cpu);
 		if (cpu < 0) {
 			bool p_blocked = tctx &&
 				((tctx->task_class == TASK_CLASS_UTIL &&
-				  effective_util_mw(now) < UTIL_STAGE1_MW) ||
+				  effective_util_mw(now) < util_tgt_cfg) ||
 				 (tctx->task_class == TASK_CLASS_BG &&
-				  effective_bg_mw(now) < UTIL_STAGE1_MW));
+				  effective_bg_mw(now) < util_tgt_cfg));
 			if (!p_blocked)
 				cpu = pick_idle_p_cpu(p, prev_cpu);
 		}
@@ -901,17 +912,17 @@ s32 BPF_STRUCT_OPS(t8132_select_cpu, struct task_struct *p, s32 prev_cpu,
 	return prev_cpu;
 }
 
-void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
+void BPF_STRUCT_OPS(apple_clpc_enqueue, struct task_struct *p, u64 enq_flags)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	u64 now = bpf_ktime_get_ns();
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
 	u64 dsq_id, slice, vtime;
 	bool wants_p;
 
 	if (tctx)
 		tctx->enq_ns = now;
 
-	/* Per-CPU pinned tasks go straight to local DSQ */
 	if (p->nr_cpus_allowed == 1) {
 		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, SLICE_E_NS, enq_flags);
 		__sync_fetch_and_add(&stats.nr_enq_local, 1);
@@ -940,7 +951,6 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 		}
 	}
 
-	/* Bounded vtime prevents sleeper starvation while boosting interactive wakeups */
 	vtime = p->scx.dsq_vtime;
 	if (dsq_id < 4) {
 		u64 cur_vtime = dsq_vtime[dsq_id];
@@ -949,28 +959,20 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 		if (vtime_before(vtime, min_vtime))
 			vtime = min_vtime;
 		if (tctx && tctx->wake_urgent) {
-			/* Slight deadline edge for SCX_WAKE_SYNC (Hyprland / game futexes) */
 			vtime = min_vtime;
 			tctx->wake_urgent = 0;
 		}
 	}
 
-	/*
-	 * Fast-path for SCX_ENQ_LAST on the right cluster:
-	 * Preserve hot L1/BTB/TLB by keeping a P-core thread on its current
-	 * P-core until AppleCLPC Mode 2 marks that core in migr_p_mask
-	 * (>= 250 ms residency lead). Similarly keep E-core threads on their
-	 * current E-core until they promote to DSQ_P.
-	 */
 	if (enq_flags & SCX_ENQ_LAST) {
 		s32 cur = scx_bpf_task_cpu(p);
 
 		if (dsq_id == DSQ_P && is_p_cpu(cur) && cur >= 0 &&
-		    cur < SCX_T8132_MAX_CPUS) {
-			s32 idx = cpu_to_p_idx[cur];
+		    cur < SCX_APPLE_MAX_CPUS) {
+			s32 idx = cpu_to_p_idx[(u32)cur];
 			bool must_evict = rot_engaged && idx >= 0 &&
-					  idx < SCX_T8132_MAX_P_CPUS &&
-					  (migr_p_mask & (1U << idx)) &&
+					  idx < SCX_APPLE_MAX_P_CPUS &&
+					  (migr_p_mask & (1ULL << idx)) &&
 					  has_idle_non_migr_p(p);
 
 			if (!must_evict) {
@@ -985,16 +987,10 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 		}
 	}
 
-	/*
-	 * Insert into the target cluster DSQ and kick an idle target CPU.
-	 * Using the shared cluster DSQ (instead of SCX_DSQ_LOCAL_ON) works
-	 * cleanly both for wakeups and for SCX_ENQ_LAST cross-cluster E->P
-	 * promotions and Mode 2 P->P evictions while p is still on_cpu.
-	 */
 	scx_bpf_dsq_insert_vtime(p, dsq_id, slice, vtime, enq_flags);
 
 	if (dsq_id == DSQ_P) {
-		s32 c = pick_idle_p_cpu(p, -1);
+		s32 c = pick_idle_p_cpu(p, scx_bpf_task_cpu(p));
 
 		if (c >= 0) {
 			scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
@@ -1013,7 +1009,7 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 
 		if (c >= 0) {
 			scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
-		} else if (effective_util_mw(now) >= UTIL_STAGE1_MW) {
+		} else if (effective_util_mw(now) >= util_tgt_cfg) {
 			c = pick_idle_p_cpu(p, -1);
 			if (c >= 0)
 				scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
@@ -1023,7 +1019,7 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 
 		if (c >= 0) {
 			scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
-		} else if (effective_bg_mw(now) >= UTIL_STAGE1_MW) {
+		} else if (effective_bg_mw(now) >= util_tgt_cfg) {
 			c = pick_idle_p_cpu(p, -1);
 			if (c >= 0)
 				scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
@@ -1031,25 +1027,21 @@ void BPF_STRUCT_OPS(t8132_enqueue, struct task_struct *p, u64 enq_flags)
 	}
 }
 
-void BPF_STRUCT_OPS(t8132_dispatch, s32 cpu, struct task_struct *prev)
+void BPF_STRUCT_OPS(apple_clpc_dispatch, s32 cpu, struct task_struct *prev)
 {
 	u64 now = bpf_ktime_get_ns();
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
 
 	if (is_p_cpu(cpu)) {
-		/*
-		 * XNU Edge Mode 2 guard: if this P-core is in migration_bitmask
-		 * and an idle non-migrating P-core can run the next DSQ_P task,
-		 * kick that cooler P-core and yield instead of stealing it back.
-		 */
-		if (rot_engaged && cpu >= 0 && cpu < SCX_T8132_MAX_CPUS) {
-			s32 idx = cpu_to_p_idx[cpu];
+		if (rot_engaged && cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS) {
+			s32 idx = cpu_to_p_idx[(u32)cpu];
 
-			if (idx >= 0 && idx < SCX_T8132_MAX_P_CPUS &&
-			    (migr_p_mask & (1U << idx))) {
+			if (idx >= 0 && idx < SCX_APPLE_MAX_P_CPUS &&
+			    (migr_p_mask & (1ULL << idx))) {
 				struct task_struct *head = scx_bpf_dsq_peek(DSQ_P);
 
 				if (head && has_idle_non_migr_p(head)) {
-					s32 c = pick_idle_p_cpu(head, -1);
+					s32 c = pick_idle_p_cpu(head, cpu);
 
 					if (c >= 0 && c != cpu) {
 						scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
@@ -1063,19 +1055,17 @@ void BPF_STRUCT_OPS(t8132_dispatch, s32 cpu, struct task_struct *prev)
 			return;
 		if (scx_bpf_dsq_move_to_local(DSQ_E))
 			return;
-		/* Only allow P-cores to drain DSQ_UTIL / DSQ_BG when skin is cool (< 38 C) */
-		if (effective_util_mw(now) >= UTIL_STAGE1_MW && stats.util_stage == 0) {
+		if (effective_util_mw(now) >= util_tgt_cfg && stats.util_stage == 0) {
 			if (scx_bpf_dsq_move_to_local(DSQ_UTIL))
 				return;
 		}
-		if (effective_bg_mw(now) >= UTIL_STAGE1_MW && stats.bg_stage == 0) {
+		if (effective_bg_mw(now) >= util_tgt_cfg && stats.bg_stage == 0) {
 			if (scx_bpf_dsq_move_to_local(DSQ_BG))
 				return;
 		}
 		return;
 	}
 
-	/* E-core dispatch order: normal E -> utility -> background -> P spillover if P-cap saturated */
 	if (scx_bpf_dsq_move_to_local(DSQ_E))
 		return;
 	if (!sfi_paused) {
@@ -1090,43 +1080,40 @@ void BPF_STRUCT_OPS(t8132_dispatch, s32 cpu, struct task_struct *prev)
 		scx_bpf_dsq_move_to_local(DSQ_P);
 }
 
-void BPF_STRUCT_OPS(t8132_running, struct task_struct *p)
+void BPF_STRUCT_OPS(apple_clpc_running, struct task_struct *p)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	s32 cpu = scx_bpf_task_cpu(p);
 	u64 now = bpf_ktime_get_ns();
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
 	u32 util, target_perf;
 
 	if (tctx)
 		tctx->start_ns = now;
 
-	/* Track active P-core residency bitmask + arm 10 ms timer only on real P load */
 	if (is_p_cpu(cpu)) {
-		s32 idx = cpu_to_p_idx[cpu];
+		s32 idx = cpu_to_p_idx[(u32)cpu];
 		u64 mask;
 
-		if (idx >= 0 && idx < SCX_T8132_MAX_P_CPUS) {
+		if (idx >= 0 && idx < SCX_APPLE_MAX_P_CPUS) {
 			p_run_since_ns[idx] = now;
 			mask = __sync_or_and_fetch(&p_running_mask, 1ULL << idx);
 		} else {
 			mask = p_running_mask;
 		}
-		/* Arm 10 ms timer only when rotation is engaged, P-power is high, or >=2 P-cores / heavy P task runs */
 		if (rot_engaged ||
 		    (tctx && tctx->util_ewma >= 512) ||
 		    (mask & (mask - 1)) != 0 ||
-		    telem.p_mw >= (ROT_ENGAGE_MW - 500))
+		    (cfg_rot_engage_mw > 500 && telem.p_mw >= cfg_rot_engage_mw - 500))
 			arm_rot_timer();
-	/* Arm 10 ms timer for utility/bg PI limiters when 0x0c02 or 0x0c03 drops below 16 W */
 	} else if (tctx && tctx->task_class == TASK_CLASS_UTIL &&
-		   effective_util_mw(now) < UTIL_STAGE1_MW) {
+		   effective_util_mw(now) < util_tgt_cfg) {
 		arm_rot_timer();
 	} else if (tctx && tctx->task_class == TASK_CLASS_BG &&
-		   effective_bg_mw(now) < UTIL_STAGE1_MW) {
+		   effective_bg_mw(now) < util_tgt_cfg) {
 		arm_rot_timer();
 	}
 
-	/* Advance DSQ vtime clock */
 	if (tctx && tctx->task_class == TASK_CLASS_BG) {
 		if (vtime_before(dsq_vtime[DSQ_BG], p->scx.dsq_vtime))
 			dsq_vtime[DSQ_BG] = p->scx.dsq_vtime;
@@ -1141,12 +1128,6 @@ void BPF_STRUCT_OPS(t8132_running, struct task_struct *p)
 			dsq_vtime[DSQ_E] = p->scx.dsq_vtime;
 	}
 
-	/*
-	 * Anti-droop schedutil cpuperf handoff + J713 CLPC dispatch-latency
-	 * boost (cpu-sched-lat-ui-target = 1 ms, nonui-target = 4 ms):
-	 * raise cpuperf immediately on task start using EWMA + 25% headroom,
-	 * and boost further if dispatch wait exceeded the latency target.
-	 */
 	util = tctx ? tctx->util_ewma : 256;
 	if (is_e_cpu(cpu) && e_cap > 0)
 		target_perf = (util * SCX_CPUPERF_ONE) / e_cap;
@@ -1182,7 +1163,7 @@ void BPF_STRUCT_OPS(t8132_running, struct task_struct *p)
 	update_cpuperf(cpu, target_perf, now);
 }
 
-void BPF_STRUCT_OPS(t8132_stopping, struct task_struct *p, bool runnable)
+void BPF_STRUCT_OPS(apple_clpc_stopping, struct task_struct *p, bool runnable)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	s32 cpu = scx_bpf_task_cpu(p);
@@ -1193,27 +1174,19 @@ void BPF_STRUCT_OPS(t8132_stopping, struct task_struct *p, bool runnable)
 	if (tctx && tctx->start_ns && now > tctx->start_ns)
 		delta = now - tctx->start_ns;
 
-	/* Charge vtime proportional to 100 / weight */
 	p->scx.dsq_vtime += (delta * 100ULL) / weight;
 
-	/* Update per-task utilization EWMA (0..1024 in P-core capacity units) */
 	if (tctx && delta > 0) {
 		u32 cap = is_p_cpu(cpu) ? p_cap : e_cap;
 		u32 sample_util;
 		bool do_update = true;
 
 		if (runnable) {
-			/*
-			 * Only count slice exhaustion (delta >= 1.5 ms) as full
-			 * demand; ignore tiny preemptions (< 1.5 ms) so brief
-			 * E-core tasks don't falsely spike onto P-cores.
-			 */
 			if (delta >= 1500000ULL)
 				sample_util = p_cap;
 			else
 				do_update = false;
 		} else {
-			/* Voluntary sleep -> duty cycle over elapsed wakeup period */
 			u64 period = tctx->wake_ns && now > tctx->wake_ns ?
 				     now - tctx->wake_ns : SLICE_E_NS;
 			if (period < 500000ULL)
@@ -1222,16 +1195,14 @@ void BPF_STRUCT_OPS(t8132_stopping, struct task_struct *p, bool runnable)
 			if (sample_util > cap)
 				sample_util = cap;
 		}
-		/* 3/4 old + 1/4 new EWMA */
 		if (do_update)
 			tctx->util_ewma = ((tctx->util_ewma * 3) + sample_util) >> 2;
 	}
 
-	/* Account final residency fragment on P-core & clear active bit */
 	if (is_p_cpu(cpu)) {
-		s32 idx = cpu_to_p_idx[cpu];
+		s32 idx = cpu_to_p_idx[(u32)cpu];
 
-		if (idx >= 0 && idx < SCX_T8132_MAX_P_CPUS) {
+		if (idx >= 0 && idx < SCX_APPLE_MAX_P_CPUS) {
 			u64 prev = p_run_since_ns[idx];
 
 			if (rot_engaged && prev && now > prev) {
@@ -1246,26 +1217,19 @@ void BPF_STRUCT_OPS(t8132_stopping, struct task_struct *p, bool runnable)
 	}
 }
 
-/*
- * Active Mode 2 eviction (exact XNU Edge rule):
- * Only evict a running thread off a migration_bitmask P-core if an idle
- * non-migration P-core allowed by p->cpus_ptr exists, and only after >= 2 ms
- * on-core so short interactive/render slices are never interrupted mid-work.
- */
-void BPF_STRUCT_OPS(t8132_tick, struct task_struct *p)
+void BPF_STRUCT_OPS(apple_clpc_tick, struct task_struct *p)
 {
 	struct task_ctx *tctx;
 	s32 cpu = scx_bpf_task_cpu(p);
 	s32 idx;
 	u64 now;
 
-	if (cpu < 0 || cpu >= SCX_T8132_MAX_CPUS || p->nr_cpus_allowed <= 1)
+	if (cpu < 0 || cpu >= SCX_APPLE_MAX_CPUS || p->nr_cpus_allowed <= 1)
 		return;
 
 	tctx = get_task_ctx(p);
 	now = bpf_ktime_get_ns();
 
-	/* Fast E->P promotion for non-utility CPU-bound threads running alone on an E-core */
 	if (is_e_cpu(cpu)) {
 		if (tctx && tctx->task_class == TASK_CLASS_NORMAL && tctx->start_ns &&
 		    now - tctx->start_ns >= 2000000ULL && has_allowed_p(p)) {
@@ -1278,10 +1242,10 @@ void BPF_STRUCT_OPS(t8132_tick, struct task_struct *p)
 
 	if (!rot_engaged || !is_p_cpu(cpu))
 		return;
-	idx = cpu_to_p_idx[cpu];
-	if (idx < 0 || idx >= SCX_T8132_MAX_P_CPUS)
+	idx = cpu_to_p_idx[(u32)cpu];
+	if (idx < 0 || idx >= SCX_APPLE_MAX_P_CPUS)
 		return;
-	if (!(migr_p_mask & (1U << idx)))
+	if (!(migr_p_mask & (1ULL << idx)))
 		return;
 
 	if (tctx && tctx->start_ns && now - tctx->start_ns < 2000000ULL)
@@ -1293,7 +1257,7 @@ void BPF_STRUCT_OPS(t8132_tick, struct task_struct *p)
 	}
 }
 
-void BPF_STRUCT_OPS(t8132_update_idle, s32 cpu, bool idle)
+void BPF_STRUCT_OPS(apple_clpc_update_idle, s32 cpu, bool idle)
 {
 	if (!idle)
 		return;
@@ -1303,8 +1267,8 @@ void BPF_STRUCT_OPS(t8132_update_idle, s32 cpu, bool idle)
 		update_cpuperf(cpu, 0, now);
 	} else if (is_p_cpu(cpu)) {
 		if (!rot_engaged) {
-			if (cpu >= 0 && cpu < SCX_T8132_MAX_CPUS)
-				cpu_perf_cur[cpu] = 0;
+			if (cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS)
+				cpu_perf_cur[(u32)cpu] = 0;
 			scx_bpf_cpuperf_set(cpu, 0);
 		} else {
 			u64 now = bpf_ktime_get_ns();
@@ -1314,7 +1278,7 @@ void BPF_STRUCT_OPS(t8132_update_idle, s32 cpu, bool idle)
 	}
 }
 
-void BPF_STRUCT_OPS(t8132_enable, struct task_struct *p)
+void BPF_STRUCT_OPS(apple_clpc_enable, struct task_struct *p)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	struct cgroup *cgrp;
@@ -1330,19 +1294,19 @@ void BPF_STRUCT_OPS(t8132_enable, struct task_struct *p)
 		tctx->util_ewma = 128;
 }
 
-s32 BPF_STRUCT_OPS(t8132_init_task, struct task_struct *p,
+s32 BPF_STRUCT_OPS(apple_clpc_init_task, struct task_struct *p,
 		   struct scx_init_task_args *args)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 
 	if (!tctx)
-		return -12; /* -ENOMEM */
+		return -12;
 	tctx->util_ewma = 128;
 	tctx->task_class = task_class_check(p, args->cgroup);
 	return 0;
 }
 
-void BPF_STRUCT_OPS(t8132_set_weight, struct task_struct *p, u32 weight)
+void BPF_STRUCT_OPS(apple_clpc_set_weight, struct task_struct *p, u32 weight)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
 	struct cgroup *cgrp;
@@ -1355,7 +1319,7 @@ void BPF_STRUCT_OPS(t8132_set_weight, struct task_struct *p, u32 weight)
 		bpf_cgroup_release(cgrp);
 }
 
-void BPF_STRUCT_OPS(t8132_cgroup_move, struct task_struct *p,
+void BPF_STRUCT_OPS(apple_clpc_cgroup_move, struct task_struct *p,
 		    struct cgroup *from, struct cgroup *to)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
@@ -1365,24 +1329,25 @@ void BPF_STRUCT_OPS(t8132_cgroup_move, struct task_struct *p,
 	tctx->task_class = task_class_check(p, to);
 }
 
-void BPF_STRUCT_OPS(t8132_cpu_online, s32 cpu)
+void BPF_STRUCT_OPS(apple_clpc_cpu_online, s32 cpu)
 {
-	if (cpu >= 0 && cpu < SCX_T8132_MAX_CPUS)
-		__sync_fetch_and_or(&online_mask, 1U << cpu);
+	if (cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS)
+		__sync_fetch_and_or(&online_mask, 1ULL << (u32)cpu);
 }
 
-void BPF_STRUCT_OPS(t8132_cpu_offline, s32 cpu)
+void BPF_STRUCT_OPS(apple_clpc_cpu_offline, s32 cpu)
 {
-	if (cpu >= 0 && cpu < SCX_T8132_MAX_CPUS)
-		__sync_fetch_and_and(&online_mask, ~(1U << cpu));
+	if (cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS)
+		__sync_fetch_and_and(&online_mask, ~(1ULL << (u32)cpu));
 }
 
-s32 BPF_STRUCT_OPS_SLEEPABLE(t8132_init)
+s32 BPF_STRUCT_OPS_SLEEPABLE(apple_clpc_init)
 {
 	u32 key = 0;
 	struct rot_timer_elem *elem;
 	s32 ret;
 
+	active_p_cap = nr_p_cpus;
 	ret = scx_bpf_create_dsq(DSQ_E, -1);
 	if (ret)
 		return ret;
@@ -1398,36 +1363,35 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(t8132_init)
 
 	elem = bpf_map_lookup_elem(&timer_map, &key);
 	if (!elem)
-		return -22; /* -EINVAL */
+		return -22;
 	ret = bpf_timer_init(&elem->timer, &timer_map, CLOCK_MONOTONIC);
 	if (ret)
 		return ret;
 	return bpf_timer_set_callback(&elem->timer, rot_timer_cb);
 }
 
-void BPF_STRUCT_OPS(t8132_exit, struct scx_exit_info *ei)
+void BPF_STRUCT_OPS(apple_clpc_exit, struct scx_exit_info *ei)
 {
-	/* Clean detach; kernel restores EEVDF + EAS automatically */
 	stats.exited = 1;
 	if (ei)
 		stats.exit_kind = (int)ei->exit_code;
 }
 
 /*
- * Kernel-direct 4 ms telemetry push from apple_pmp_thermal.ko
- * (apple_pmp_fast_power_work / apple_pmp_power_work) via ARM64 fentry
- * trampoline: zero userspace polling wakeups, zero sysfs formatting.
- * Marked optional ('?') so loader enables it only when the kernel exposes
- * apple_pmp_sched_telem_push, falling back cleanly to userspace pread().
+ * Versioned v2 kernel-direct 4 ms telemetry push from apple_pmp_thermal.ko
+ * via ARM64 fentry trampoline: zero userspace polling wakeups.
  */
 SEC("?fentry/apple_pmp_sched_telem_push")
 int BPF_PROG(on_pmp_sched_telem, const void *data, u32 size)
 {
-	struct scx_t8132_kpush kp;
+	struct scx_apple_kpush kp;
+	u32 i;
 
 	if (!data || size != sizeof(kp))
 		return 0;
 	if (bpf_probe_read_kernel(&kp, sizeof(kp), data) != 0)
+		return 0;
+	if (kp.version != SCX_APPLE_KPUSH_VERSION)
 		return 0;
 
 	telem.p_mw = kp.p_mw;
@@ -1443,10 +1407,11 @@ int BPF_PROG(on_pmp_sched_telem, const void *data, u32 size)
 			    kp.rec_p_cores : nr_p_cpus;
 	telem.low_power = kp.low_power ? 1 : 0;
 	telem.high_e = kp.high_e ? 1 : 0;
-	telem.pcore_mw[0] = kp.pcore_mw[0];
-	telem.pcore_mw[1] = kp.pcore_mw[1];
-	telem.pcore_mw[2] = kp.pcore_mw[2];
-	telem.pcore_mw[3] = kp.pcore_mw[3];
+	for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
+		if (i >= kp.nr_pcores || i >= nr_p_cpus)
+			break;
+		telem.pcore_mw[i] = kp.pcore_mw[i];
+	}
 	telem.update_ns = bpf_ktime_get_ns();
 	stats.kern_push_active = 1;
 	__sync_fetch_and_add(&stats.nr_kern_pushes, 1);
@@ -1454,23 +1419,23 @@ int BPF_PROG(on_pmp_sched_telem, const void *data, u32 size)
 }
 
 SEC(".struct_ops.link")
-struct sched_ext_ops t8132_ops = {
-	.select_cpu		= (void *)t8132_select_cpu,
-	.enqueue		= (void *)t8132_enqueue,
-	.dispatch		= (void *)t8132_dispatch,
-	.tick			= (void *)t8132_tick,
-	.running		= (void *)t8132_running,
-	.stopping		= (void *)t8132_stopping,
-	.update_idle		= (void *)t8132_update_idle,
-	.enable			= (void *)t8132_enable,
-	.init_task		= (void *)t8132_init_task,
-	.set_weight		= (void *)t8132_set_weight,
-	.cgroup_move		= (void *)t8132_cgroup_move,
-	.cpu_online		= (void *)t8132_cpu_online,
-	.cpu_offline		= (void *)t8132_cpu_offline,
-	.init			= (void *)t8132_init,
-	.exit			= (void *)t8132_exit,
+struct sched_ext_ops apple_clpc_ops = {
+	.select_cpu		= (void *)apple_clpc_select_cpu,
+	.enqueue		= (void *)apple_clpc_enqueue,
+	.dispatch		= (void *)apple_clpc_dispatch,
+	.tick			= (void *)apple_clpc_tick,
+	.running		= (void *)apple_clpc_running,
+	.stopping		= (void *)apple_clpc_stopping,
+	.update_idle		= (void *)apple_clpc_update_idle,
+	.enable			= (void *)apple_clpc_enable,
+	.init_task		= (void *)apple_clpc_init_task,
+	.set_weight		= (void *)apple_clpc_set_weight,
+	.cgroup_move		= (void *)apple_clpc_cgroup_move,
+	.cpu_online		= (void *)apple_clpc_cpu_online,
+	.cpu_offline		= (void *)apple_clpc_cpu_offline,
+	.init			= (void *)apple_clpc_init,
+	.exit			= (void *)apple_clpc_exit,
 	.flags			= SCX_OPS_KEEP_BUILTIN_IDLE | SCX_OPS_ENQ_LAST,
 	.timeout_ms		= 5000,
-	.name			= "t8132",
+	.name			= "apple_clpc",
 };

@@ -270,6 +270,23 @@
         "type": "github"
       }
     },
+    "aura-clpc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798256791,
+        "narHash": "sha256-ctt1UXrX7ahwqEHtocOOoXq8pRzq8Zu8kklB6AdF7Bo=",
+        "owner": "conroy-cheers",
+        "repo": "aura",
+        "rev": "974a0e2d2cca10c9bd512481760bda91f4fd001e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conroy-cheers",
+        "ref": "clpc-adt-handoff",
+        "repo": "aura",
+        "type": "github"
+      }
+    },
     "aurora": {
       "inputs": {
         "apple-silicon": "apple-silicon",
@@ -2530,6 +2547,23 @@
         "url": "https://gist.github.com/duairc/5c9bb3c922e5d501a1edb9e7b3b845ba/archive/3885f7cd9ed0a746a9d675da6f265d41e9fd6704.tar.gz"
       }
     },
+    "linux-aurora": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798257939,
+        "narHash": "sha256-mvc8z0HWAdY3ftAg3L1keMC6OIUwcq03sCnPYTRP79Q=",
+        "owner": "conroy-cheers",
+        "repo": "linux",
+        "rev": "1541965f62d1ae5bc3b4aab7216720b5b02ca935",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conroy-cheers",
+        "ref": "clpc-parity",
+        "repo": "linux",
+        "type": "github"
+      }
+    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -4025,6 +4059,7 @@
         "ags": "ags",
         "andromeda-shell-config": "andromeda-shell-config",
         "astal": "astal",
+        "aura-clpc": "aura-clpc",
         "aurora": "aurora",
         "codex-desktop-linux": "codex-desktop-linux",
         "codex-flake": "codex-flake",
@@ -4049,6 +4084,7 @@
         "infuse": "infuse",
         "j-link": "j-link",
         "jovian-nixos": "jovian-nixos",
+        "linux-aurora": "linux-aurora",
         "llm-agents": "llm-agents",
         "mac-app-util": "mac-app-util",
         "neovim-nightly-overlay": "neovim-nightly-overlay",

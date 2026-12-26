@@ -1,10 +1,52 @@
 {
   config,
   inputs,
+  lib,
   options,
   pkgs,
   ...
 }:
+let
+  baseKernel = config.aurora.hardware.packages.kernel;
+  clpcRev = builtins.substring 0 12 (inputs.linux-aurora.rev or "clpc00000000");
+  clpcVersion = "7.4.0";
+  clpcModDirVersion = "${clpcVersion}-${clpcRev}";
+  apfs74Patch = pkgs.fetchurl {
+    url = "https://github.com/aurora-silicon/apfs/commit/65e54ae3b0.patch";
+    hash = "sha256-V8PQ2AwLfNZCcJBApOTITKoy0DjzzIOlAIgR6GYOICs=";
+  };
+  clpcKernel =
+    (baseKernel.override (oldArgs: {
+      version = clpcVersion;
+      modDirVersion = clpcModDirVersion;
+      src = inputs.linux-aurora;
+      extraMakeFlags = map (
+        f: if lib.hasPrefix "LOCALVERSION=" f then "LOCALVERSION=-${clpcRev}" else f
+      ) (oldArgs.extraMakeFlags or [ ]);
+      extraMeta = (oldArgs.extraMeta or { }) // {
+        branch = "7.4";
+      };
+    })).overrideAttrs
+      (old: {
+        configurePhase =
+          builtins.replaceStrings
+            [ baseKernel.modDirVersion ]
+            [
+              clpcModDirVersion
+            ]
+            old.configurePhase;
+        postBuild =
+          builtins.replaceStrings
+            [ ''chmod -R u+w "$TMPDIR/apfs-kmod"'' ]
+            [
+              ''
+                chmod -R u+w "$TMPDIR/apfs-kmod"
+                patch -d "$TMPDIR/apfs-kmod" -p2 < ${apfs74Patch}
+              ''
+            ]
+            old.postBuild;
+      });
+in
 {
   # Aurora's kernel, Mesa, audio and firmware handoff, from its own nixpkgs.
   # Its boot files are staged by hand; see aurora-conversion.md.
@@ -38,24 +80,7 @@
       mv boot.json "$out/boot.json"
       test "$(readlink -f "$out/kernel")" = ${image}
     '';
-  boot.kernelPatches = [
-    {
-      name = "t8132-fast-die-ce-irq";
-      patch = ./fast-die-ce-irq.patch;
-    }
-    {
-      name = "t8132-lts-volt-cap-irq";
-      patch = ./lts-volt-cap-irq.patch;
-    }
-    {
-      name = "t8132-j713-smc-thermal-budget";
-      patch = ./j713-smc-thermal-budget.patch;
-    }
-    {
-      name = "t8132-smc-ppm-ptd";
-      patch = ./smc-ppm-ptd.patch;
-    }
-  ];
+  boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor clpcKernel);
   boot.kernelParams = [
     "quiet"
   ];

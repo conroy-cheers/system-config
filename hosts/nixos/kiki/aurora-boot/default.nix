@@ -8,11 +8,9 @@
   ...
 }:
 let
-  aura = config.aurora.hardware.packages.aura.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [
-      ./aura-cpu-opp-voltages.patch
-      ./aura-aon-ptd-power-budget.patch
-    ];
+  aura = config.aurora.hardware.packages.aura.overrideAttrs (_: {
+    src = inputs.aura-clpc;
+    patches = [ ];
   });
   inherit (config.aurora.hardware.packages) uboot;
   inherit (config.boot.kernelPackages) kernel;

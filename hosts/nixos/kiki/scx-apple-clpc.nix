@@ -5,13 +5,13 @@
   ...
 }:
 let
-  scx-t8132 = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.scx-t8132;
+  scx-apple-clpc = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.scx-apple-clpc;
 in
 {
-  environment.systemPackages = [ scx-t8132 ];
+  environment.systemPackages = [ scx-apple-clpc ];
 
-  systemd.services.scx-t8132 = {
-    description = "Apple Silicon M4 (T8132/J713) AppleCLPC-grounded sched_ext scheduler";
+  systemd.services.scx-apple-clpc = {
+    description = "Apple Silicon (M1-M5) AppleCLPC-grounded sched_ext scheduler";
     after = [
       "local-fs.target"
       "systemd-modules-load.service"
@@ -24,7 +24,7 @@ in
     };
     serviceConfig = {
       Type = "simple";
-      ExecStart = "${lib.getExe scx-t8132}";
+      ExecStart = "${lib.getExe scx-apple-clpc}";
       Nice = -10;
       OOMScoreAdjust = -900;
       Restart = "on-failure";

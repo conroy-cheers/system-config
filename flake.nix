@@ -95,6 +95,16 @@
     # Keep Aurora's own nixpkgs, so its kernel and Mesa come from its cache.
     aurora.url = "github:aurora-silicon/nixos-aurora/channel-testing";
 
+    # Generalized Apple Silicon CLPC/thermal/power/scheduler fork branches
+    linux-aurora = {
+      url = "github:conroy-cheers/linux/clpc-parity";
+      flake = false;
+    };
+    aura-clpc = {
+      url = "github:conroy-cheers/aura/clpc-adt-handoff";
+      flake = false;
+    };
+
     gravity-nix = {
       url = "github:Youwes09/gravity-nix";
       inputs.flake-compat.follows = "";
