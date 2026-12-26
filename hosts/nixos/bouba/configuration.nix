@@ -7,14 +7,6 @@
 let
   sshKey =
     (import ../../../modules/common/corncheese-development/ssh-identities.nix).conroy-home.publicKey;
-  # Build the same ARM kernel used for the guarded CDSP hardware qualification
-  # on the x86 builder that also builds the Hexagon firmware.
-  kernelBuilder = inputs.nixpkgs.legacyPackages.x86_64-linux.pkgsCross.aarch64-multiplatform;
-  frameKernel = kernelBuilder.callPackage (inputs.steam-frame-nixos + "/pkgs/valve/kernel") {
-    enableDSPRemoteproc = true;
-    steam-frame-dsp-remoteproc = inputs.steam-frame-nixos.inputs.deckard-hexagon.lib.remoteproc;
-    kernelPatches = [ ];
-  };
 in
 {
   imports = [
@@ -59,7 +51,6 @@ in
       interval = 2;
     };
   };
-  boot.kernelPackages = lib.mkForce (kernelBuilder.linuxPackagesFor frameKernel);
   time.timeZone = "Australia/Melbourne";
   determinate.enable = false;
   corncheese.development.enable = false;

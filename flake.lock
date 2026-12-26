@@ -640,6 +640,44 @@
         "type": "github"
       }
     },
+    "deckard-handspotter": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795525631,
+        "narHash": "sha256-+/0OuD4YVgpRjDjuhoeDBMMun8HzixUSTX22mk+hUnU=",
+        "owner": "conroy-cheers",
+        "repo": "deckard-handspotter",
+        "rev": "0e7d5923b95d0cd4a19ca7244e1bae6603f9759a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conroy-cheers",
+        "repo": "deckard-handspotter",
+        "type": "github"
+      }
+    },
+    "deckard-hexagon": {
+      "inputs": {
+        "nixpkgs": [
+          "steam-frame-nixos",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798273835,
+        "narHash": "sha256-3lZzzsG/c3uJZwalW/lxAyRJzUrx9t5Y6dgEgTbA+Mg=",
+        "owner": "conroy-cheers",
+        "repo": "deckard-hexagon",
+        "rev": "c31b940bf4aa6fa4ed2b153907637b14a3d236f0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conroy-cheers",
+        "ref": "cdsp-executor",
+        "repo": "deckard-hexagon",
+        "type": "github"
+      }
+    },
     "deploy-rs": {
       "inputs": {
         "flake-compat": "flake-compat_9",
@@ -4343,6 +4381,8 @@
     },
     "steam-frame-nixos": {
       "inputs": {
+        "deckard-handspotter": "deckard-handspotter",
+        "deckard-hexagon": "deckard-hexagon",
         "disko": [
           "disko"
         ],
@@ -4356,11 +4396,11 @@
         "preservation": "preservation"
       },
       "locked": {
-        "lastModified": 1795439889,
-        "narHash": "sha256-x7Pej/KxKhOwwFjBLTc/cSpCTXs4quD+31WIDZDaEf0=",
+        "lastModified": 1798296532,
+        "narHash": "sha256-GpFLd0bqQmBnPAs0wd5JQ9GOp6iBhlMu/ah/RNVDUTo=",
         "owner": "conroy-cheers",
         "repo": "steam-frame-nixos",
-        "rev": "411ffc333472d3d877f8d9eb0cb9af350bee16e8",
+        "rev": "e1ad8977b21534a811e5ff1d132022ea5bc6b19b",
         "type": "github"
       },
       "original": {
