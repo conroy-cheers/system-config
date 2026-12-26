@@ -1,0 +1,1267 @@
+diff --git a/Documentation/devicetree/bindings/power/apple,t8132-pmp-report.yaml b/Documentation/devicetree/bindings/power/apple,t8132-pmp-report.yaml
+index c55ed5d..67b1cf6 100644
+--- a/Documentation/devicetree/bindings/power/apple,t8132-pmp-report.yaml
++++ b/Documentation/devicetree/bindings/power/apple,t8132-pmp-report.yaml
+@@ -19,12 +19,16 @@ properties:
+   reg:
+     maxItems: 1
+   interrupts:
+-    maxItems: 1
++    minItems: 1
++    maxItems: 2
+     description:
+-      Optional PTD interrupt for the FAST-DIE-CE effort entry (vector 12,
+-      AIC IRQ 894 on T8132).
++      Optional PTD interrupts for FAST-DIE-CE (vector 12, AIC IRQ 894 on
++      T8132) and LTS-VOLT-CAP (vector 10, AIC IRQ 892 on T8132).
+   interrupt-names:
+-    const: fast-die
++    minItems: 1
++    items:
++      - const: fast-die
++      - const: lts-volt-cap
+   power-domains:
+     maxItems: 1
+   '#address-cells':
+diff --git a/arch/arm64/boot/dts/apple/t8132.dtsi b/arch/arm64/boot/dts/apple/t8132.dtsi
+index 5edc2d3..8dbed87 100644
+--- a/arch/arm64/boot/dts/apple/t8132.dtsi
++++ b/arch/arm64/boot/dts/apple/t8132.dtsi
+@@ -437,6 +437,7 @@
+ 			reg = <0x2 0x11e20000 0 0x1000>;
+ 			#performance-domain-cells = <0>;
+ 			apple,fast-die-effort = <&pmp_report 1>;
++			apple,lts-volt-cap = <&pmp_report 0>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -1166,8 +1167,9 @@
+ 		compatible = "apple,t8132-pmp-v2-report";
+ 		reg = <0x3 0x803c0000 0x0 0x20000>;
+ 		interrupt-parent = <&aic>;
+-		interrupts = <AIC_IRQ 894 IRQ_TYPE_LEVEL_HIGH>;
+-		interrupt-names = "fast-die";
++		interrupts = <AIC_IRQ 894 IRQ_TYPE_LEVEL_HIGH>,
++			     <AIC_IRQ 892 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "fast-die", "lts-volt-cap";
+ 		power-domains = <&ps_pms_sram>;
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
+diff --git a/drivers/cpufreq/apple-soc-cpufreq.c b/drivers/cpufreq/apple-soc-cpufreq.c
+index f520bda..7d6fcad 100644
+--- a/drivers/cpufreq/apple-soc-cpufreq.c
++++ b/drivers/cpufreq/apple-soc-cpufreq.c
+@@ -209,6 +209,47 @@ struct apple_fast_die {
+ 	unsigned long power[] __counted_by(nr_states);
+ };
+ 
++#define APPLE_LTS_VCAP_RETRY_MS		100
++#define APPLE_LTS_VCAP_RETRY_MAX_S	30
++
++/**
++ * struct apple_lts_vcap - PMP LTS-VOLT-CAP (silicon voltage cap) limit of one cluster
++ * @policy: policy of the cluster
++ * @report: PMP report region
++ * @lane: P-cluster lane in the LTS-VOLT-CAP PTD entry
++ * @lock: serialises IRQ updates and protects @cap_mv, @urgent, @limit, @stopping
++ * @cap_mv: last decoded voltage cap in mV (0 if none received yet)
++ * @urgent: last decoded urgent/reason flag
++ * @subscribed: true once registered with the PMP report PTD IRQ
++ * @stopping: ->exit() is tearing the limit down
++ * @limit: active frequency cap derived from @cap_mv, in kHz
++ * @max: frequency of the fastest state, in kHz
++ * @start: jiffies when setup started (bounds -EPROBE_DEFER retries)
++ * @work: updates @req to @limit in process context
++ * @retry_work: retries subscription if pmp-report probed after cpufreq
++ * @req: FREQ_QOS_MAX request enforcing @limit
++ * @nr_states: number of frequency-table entries
++ * @voltage_uv: per-OPP core voltage in microvolts (from opp-microvolt)
++ */
++struct apple_lts_vcap {
++	struct cpufreq_policy *policy;
++	struct device_node *report;
++	unsigned int lane;
++	spinlock_t lock;
++	u16 cap_mv;
++	bool urgent;
++	bool subscribed;
++	bool stopping;
++	unsigned int limit;
++	unsigned int max;
++	unsigned long start;
++	struct work_struct work;
++	struct delayed_work retry_work;
++	struct freq_qos_request req;
++	unsigned int nr_states;
++	unsigned long voltage_uv[] __counted_by(nr_states);
++};
++
+ /**
+  * struct apple_fast_die_timer - per-CPU sampling timer
+  * @timer: pinned, deferrable timer that samples the effort
+@@ -264,6 +305,7 @@ struct apple_soc_cpufreq_info {
+ struct apple_cpu_priv {
+ 	struct cpufreq_policy *policy;
+ 	struct apple_fast_die *fast_die;
++	struct apple_lts_vcap *lts_vcap;
+ 	struct device *cpu_dev;
+ 	void __iomem *reg_base;
+ 	const struct apple_soc_cpufreq_info *info;
+@@ -293,10 +335,15 @@ struct apple_cpu_priv {
+ 	/* P-state requested while a transition was busy, or -1. */
+ 	int pending_pstate;
+ 	/*
+-	 * Highest P-state, and its frequency, that the fast die-temperature
+-	 * limit allows, the P-state the scheduler last asked for, and whether
+-	 * waited-for requests own the cluster, see apple_soc_cpufreq_lazy_cap().
++	 * Effective highest P-state (and its frequency) allowed by the
++	 * firmware-driven caps (min of fast_die and lts_vcap), the P-state
++	 * the scheduler last asked for, and whether waited-for requests own
++	 * the cluster, see apple_soc_cpufreq_lazy_cap().
+ 	 */
++	unsigned int fast_die_cap_pstate;
++	unsigned int fast_die_cap_freq;
++	unsigned int lts_vcap_cap_pstate;
++	unsigned int lts_vcap_cap_freq;
+ 	unsigned int cap_pstate;
+ 	unsigned int cap_freq;
+ 	unsigned int asked_pstate;
+@@ -1292,20 +1339,44 @@ static int apple_soc_cpufreq_lazy_reconcile(struct apple_cpu_priv *priv,
+  *
+  * Returns the P-state the cluster was moved to, or -1.
+  */
+-static int apple_soc_cpufreq_lazy_cap(struct apple_cpu_priv *priv,
+-				      unsigned int cap, unsigned int freq)
++enum apple_cpufreq_cap_source {
++	APPLE_CAP_FAST_DIE,
++	APPLE_CAP_LTS_VCAP,
++};
++
++static int apple_soc_cpufreq_lazy_cap_source(struct apple_cpu_priv *priv,
++					     enum apple_cpufreq_cap_source source,
++					     unsigned int cap, unsigned int freq)
+ {
+ 	unsigned long flags;
+ 	int moved;
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+-	priv->cap_pstate = cap;
+-	priv->cap_freq = freq;
++	if (source == APPLE_CAP_FAST_DIE) {
++		priv->fast_die_cap_pstate = cap;
++		priv->fast_die_cap_freq = freq;
++	} else {
++		priv->lts_vcap_cap_pstate = cap;
++		priv->lts_vcap_cap_freq = freq;
++	}
++	if (priv->fast_die_cap_pstate <= priv->lts_vcap_cap_pstate) {
++		priv->cap_pstate = priv->fast_die_cap_pstate;
++		priv->cap_freq = priv->fast_die_cap_freq;
++	} else {
++		priv->cap_pstate = priv->lts_vcap_cap_pstate;
++		priv->cap_freq = priv->lts_vcap_cap_freq;
++	}
+ 	moved = apple_soc_cpufreq_lazy_reconcile(priv, priv->asked_pstate);
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 	return moved;
+ }
+ 
++static int apple_soc_cpufreq_lazy_cap(struct apple_cpu_priv *priv,
++				      unsigned int cap, unsigned int freq)
++{
++	return apple_soc_cpufreq_lazy_cap_source(priv, APPLE_CAP_FAST_DIE, cap, freq);
++}
++
+ /*
+  * Stops lazy verification ahead of a waited-for request: cancels the verify
+  * timer, reports a failure it had yet to report, and drops the pending
+@@ -2526,6 +2597,275 @@ static void apple_fast_die_exit(struct apple_cpu_priv *priv)
+ 	kfree(fd);
+ }
+ 
++/*
++ * Fastest OPP whose core voltage is at most @cap_mv, or the slowest OPP.
++ * Matches Apple's clpc::cpu::DVFManager::setLTSVCap().
++ */
++static unsigned int apple_lts_vcap_limit(const struct apple_lts_vcap *lv,
++					 u16 cap_mv)
++{
++	unsigned long cap_uv = (unsigned long)cap_mv * 1000UL;
++	unsigned int i, limit = lv->policy->freq_table[0].frequency;
++
++	for (i = 0; i < lv->nr_states; i++)
++		if (lv->voltage_uv[i] <= cap_uv &&
++		    lv->policy->freq_table[i].frequency > limit)
++			limit = lv->policy->freq_table[i].frequency;
++
++	return limit;
++}
++
++static void apple_lts_vcap_cap(struct apple_lts_vcap *lv, unsigned int limit)
++{
++	struct cpufreq_policy *policy = lv->policy;
++	struct apple_cpu_priv *priv = policy->driver_data;
++	struct cpufreq_frequency_table *pos;
++	unsigned int cap = 0, freq = 0;
++
++	if (!priv->info->verify_transition)
++		return;
++
++	cpufreq_for_each_valid_entry(pos, policy->freq_table) {
++		if (pos->frequency <= limit && pos->driver_data > cap) {
++			cap = pos->driver_data;
++			freq = pos->frequency;
++		}
++	}
++	if (!freq)
++		return;
++
++	apple_soc_cpufreq_lazy_cap_source(priv, APPLE_CAP_LTS_VCAP, cap, freq);
++}
++
++static void apple_lts_vcap_apply_locked(struct apple_lts_vcap *lv,
++					u16 cap_mv, bool urgent)
++{
++	unsigned int limit = apple_lts_vcap_limit(lv, cap_mv);
++
++	lockdep_assert_held(&lv->lock);
++	lv->cap_mv = cap_mv;
++	lv->urgent = urgent;
++	if (limit != lv->limit) {
++		WRITE_ONCE(lv->limit, limit);
++		apple_lts_vcap_cap(lv, limit);
++		schedule_work(&lv->work);
++	}
++}
++
++static void apple_lts_vcap_irq_cb(void *data, u16 cap_mv, bool urgent, int err)
++{
++	struct apple_lts_vcap *lv = data;
++	struct apple_cpu_priv *priv = lv->policy->driver_data;
++	unsigned long flags;
++
++	spin_lock_irqsave(&lv->lock, flags);
++	if (!lv->stopping) {
++		if (err < 0)
++			dev_warn_ratelimited(priv->cpu_dev,
++					     "LTS voltage cap PMP error (%d); keeping %u kHz limit\n",
++					     err, lv->limit);
++		else
++			apple_lts_vcap_apply_locked(lv, cap_mv, urgent);
++	}
++	spin_unlock_irqrestore(&lv->lock, flags);
++}
++
++static void apple_lts_vcap_work(struct work_struct *work)
++{
++	struct apple_lts_vcap *lv = container_of(work, struct apple_lts_vcap, work);
++	struct apple_cpu_priv *priv = lv->policy->driver_data;
++	unsigned int limit = READ_ONCE(lv->limit);
++	unsigned long flags;
++	int ret;
++
++	ret = freq_qos_update_request(&lv->req, limit);
++	if (ret >= 0) {
++		spin_lock_irqsave(&lv->lock, flags);
++		apple_lts_vcap_cap(lv, lv->limit);
++		spin_unlock_irqrestore(&lv->lock, flags);
++		return;
++	}
++
++	dev_warn_ratelimited(priv->cpu_dev,
++			     "failed to update LTS voltage cap limit: %d\n", ret);
++}
++
++static int apple_lts_vcap_try_subscribe(struct apple_lts_vcap *lv)
++{
++	struct apple_cpu_priv *priv = lv->policy->driver_data;
++	unsigned long flags;
++	u16 cap_mv = 0;
++	bool urgent = false;
++	int ret;
++
++	ret = apple_pmp_report_lts_volt_cap(lv->report, lv->lane, &cap_mv, &urgent);
++	if (ret == -EPROBE_DEFER)
++		return ret;
++	if (!ret) {
++		spin_lock_irqsave(&lv->lock, flags);
++		if (!lv->stopping)
++			apple_lts_vcap_apply_locked(lv, cap_mv, urgent);
++		spin_unlock_irqrestore(&lv->lock, flags);
++	}
++
++	ret = apple_pmp_report_lts_vcap_subscribe(lv->report, lv->lane,
++						  apple_lts_vcap_irq_cb, lv);
++	if (ret)
++		return ret;
++
++	lv->subscribed = true;
++	dev_info(priv->cpu_dev,
++		 "LTS voltage cap using PTD IRQ (lane %u, %u OPPs, %lu..%lu mV, initial %u mV -> %u kHz)\n",
++		 lv->lane, lv->nr_states,
++		 lv->voltage_uv[0] / 1000UL,
++		 lv->voltage_uv[lv->nr_states - 1] / 1000UL,
++		 lv->cap_mv, READ_ONCE(lv->limit));
++	return 0;
++}
++
++static void apple_lts_vcap_retry_work(struct work_struct *work)
++{
++	struct apple_lts_vcap *lv = container_of(to_delayed_work(work),
++						 struct apple_lts_vcap,
++						 retry_work);
++	struct apple_cpu_priv *priv = lv->policy->driver_data;
++	int ret;
++
++	if (READ_ONCE(lv->stopping))
++		return;
++
++	ret = apple_lts_vcap_try_subscribe(lv);
++	if (!ret)
++		return;
++	if (ret == -EPROBE_DEFER &&
++	    time_before(jiffies, lv->start + APPLE_LTS_VCAP_RETRY_MAX_S * HZ)) {
++		schedule_delayed_work(&lv->retry_work,
++				      msecs_to_jiffies(APPLE_LTS_VCAP_RETRY_MS));
++		return;
++	}
++
++	dev_warn(priv->cpu_dev,
++		 "LTS voltage cap PTD IRQ unavailable (%d)\n", ret);
++}
++
++static void apple_lts_vcap_exit(struct apple_cpu_priv *priv);
++
++static int apple_lts_vcap_init(struct cpufreq_policy *policy,
++			       struct device_node *cluster)
++{
++	struct apple_cpu_priv *priv = policy->driver_data;
++	struct of_phandle_args args;
++	struct apple_lts_vcap *lv;
++	unsigned int i, n = 0;
++	int ret;
++
++	ret = of_parse_phandle_with_fixed_args(cluster, "apple,lts-volt-cap",
++					       1, 0, &args);
++	if (ret == -ENOENT)
++		return 0;
++	if (ret) {
++		dev_warn(priv->cpu_dev, "invalid apple,lts-volt-cap (%d)\n", ret);
++		return 0;
++	}
++	if (!of_device_is_available(args.np)) {
++		of_node_put(args.np);
++		return 0;
++	}
++
++	while (policy->freq_table[n].frequency != CPUFREQ_TABLE_END)
++		n++;
++	if (!n) {
++		of_node_put(args.np);
++		return 0;
++	}
++
++	lv = kzalloc_flex(*lv, voltage_uv, n);
++	if (!lv) {
++		of_node_put(args.np);
++		return -ENOMEM;
++	}
++	lv->nr_states = n;
++
++	for (i = 0; i < n; i++) {
++		unsigned long rate = policy->freq_table[i].frequency * 1000UL + 999;
++		struct dev_pm_opp *opp = dev_pm_opp_find_freq_floor(priv->cpu_dev, &rate);
++
++		if (IS_ERR(opp)) {
++			kfree(lv);
++			of_node_put(args.np);
++			return 0;
++		}
++		lv->voltage_uv[i] = dev_pm_opp_get_voltage(opp);
++		dev_pm_opp_put(opp);
++		if (!lv->voltage_uv[i]) {
++			dev_info(priv->cpu_dev,
++				 "LTS voltage cap skipped: OPP table lacks opp-microvolt\n");
++			kfree(lv);
++			of_node_put(args.np);
++			return 0;
++		}
++	}
++
++	lv->policy = policy;
++	lv->report = args.np;
++	lv->lane = args.args[0];
++	spin_lock_init(&lv->lock);
++	INIT_WORK(&lv->work, apple_lts_vcap_work);
++	INIT_DELAYED_WORK(&lv->retry_work, apple_lts_vcap_retry_work);
++	lv->max = policy->freq_table[n - 1].frequency;
++	lv->limit = lv->max;
++	lv->start = jiffies;
++
++	ret = freq_qos_add_request(&policy->constraints, &lv->req, FREQ_QOS_MAX,
++				   lv->limit);
++	if (ret < 0) {
++		of_node_put(lv->report);
++		kfree(lv);
++		return ret;
++	}
++	apple_lts_vcap_cap(lv, lv->limit);
++	priv->lts_vcap = lv;
++
++	ret = apple_lts_vcap_try_subscribe(lv);
++	if (ret == -EPROBE_DEFER) {
++		schedule_delayed_work(&lv->retry_work,
++				      msecs_to_jiffies(APPLE_LTS_VCAP_RETRY_MS));
++	} else if (ret) {
++		dev_warn(priv->cpu_dev,
++			 "LTS voltage cap PTD IRQ unavailable (%d)\n", ret);
++		apple_lts_vcap_exit(priv);
++	}
++
++	return 0;
++}
++
++static void apple_lts_vcap_exit(struct apple_cpu_priv *priv)
++{
++	struct apple_lts_vcap *lv = priv->lts_vcap;
++	unsigned long flags;
++
++	if (!lv)
++		return;
++
++	spin_lock_irqsave(&lv->lock, flags);
++	WRITE_ONCE(lv->stopping, true);
++	spin_unlock_irqrestore(&lv->lock, flags);
++
++	cancel_delayed_work_sync(&lv->retry_work);
++	if (lv->subscribed)
++		apple_pmp_report_lts_vcap_unsubscribe(lv->report, lv->lane,
++						      apple_lts_vcap_irq_cb, lv);
++	cancel_work_sync(&lv->work);
++	freq_qos_remove_request(&lv->req);
++	if (priv->info->verify_transition)
++		apple_soc_cpufreq_lazy_cap_source(priv, APPLE_CAP_LTS_VCAP,
++						  priv->info->max_pstate, 0);
++
++	priv->lts_vcap = NULL;
++	of_node_put(lv->report);
++	kfree(lv);
++}
++
+ /*
+  * Board thermal ownership of the higher states
+  *
+@@ -2730,6 +3070,8 @@ static int apple_soc_cpufreq_init(struct cpufreq_policy *policy)
+ 	hrtimer_setup(&priv->verify_timer, apple_soc_cpufreq_verify, CLOCK_MONOTONIC,
+ 		      HRTIMER_MODE_REL_HARD);
+ 	priv->pending_pstate = -1;
++	priv->fast_die_cap_pstate = info->max_pstate;
++	priv->lts_vcap_cap_pstate = info->max_pstate;
+ 	priv->cap_pstate = info->max_pstate;
+ 	priv->waited = true;
+ 	policy->driver_data = priv;
+@@ -2751,6 +3093,12 @@ static int apple_soc_cpufreq_init(struct cpufreq_policy *policy)
+ 		dev_err(cpu_dev, "failed to set up the fast die-temperature limit: %d\n", ret);
+ 		goto out_clear_policy;
+ 	}
++	ret = apple_lts_vcap_init(policy, cluster);
++	if (ret) {
++		dev_err(cpu_dev, "failed to set up the LTS voltage cap: %d\n", ret);
++		apple_fast_die_exit(priv);
++		goto out_clear_policy;
++	}
+ 	of_node_put(cluster);
+ 
+ 	transition_latency = dev_pm_opp_get_max_transition_latency(cpu_dev);
+@@ -2810,6 +3158,7 @@ static void apple_soc_cpufreq_exit(struct cpufreq_policy *policy)
+ 	if (priv->park_next)
+ 		apple_soc_cpufreq_park_withdraw(priv);
+ 	/* Drain firmware-limit updates before releasing the OPP tables. */
++	apple_lts_vcap_exit(priv);
+ 	apple_fast_die_exit(priv);
+ 
+ 	if (freq_qos_request_active(&priv->unmanaged_cap))
+diff --git a/drivers/pmdomain/apple/pmp-report-test.c b/drivers/pmdomain/apple/pmp-report-test.c
+index 4f83c1b..c0e6dd7 100644
+--- a/drivers/pmdomain/apple/pmp-report-test.c
++++ b/drivers/pmdomain/apple/pmp-report-test.c
+@@ -379,6 +379,36 @@ static void pmp_ptd_irq_offsets_v0(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, apple_pmp_ptd_irq_vec_value(0, 468, 12, false), 0x000c0000U);
+ }
+ 
++static void pmp_lts_vcap_decode(struct kunit *test)
++{
++	u16 cap_mv = 0;
++	bool urgent = true;
++
++	/* Raw 0 is a no-op / no cap update. */
++	KUNIT_EXPECT_FALSE(test, apple_pmp_lts_vcap_decode(0, 0, &cap_mv, &urgent));
++	KUNIT_EXPECT_FALSE(test, apple_pmp_lts_vcap_decode(BIT_ULL(8), 0, &cap_mv, &urgent));
++
++	/* 0xff => 255 * 5 + 125 = 1400 mV (unlimited on T8132). */
++	KUNIT_EXPECT_TRUE(test, apple_pmp_lts_vcap_decode(0xffULL, 0, &cap_mv, &urgent));
++	KUNIT_EXPECT_EQ(test, cap_mv, 1400U);
++	KUNIT_EXPECT_FALSE(test, urgent);
++
++	/* 0x1ac => raw 172 => 172 * 5 + 125 = 985 mV, urgent = true. */
++	KUNIT_EXPECT_TRUE(test, apple_pmp_lts_vcap_decode(0x1acULL, 0, &cap_mv, &urgent));
++	KUNIT_EXPECT_EQ(test, cap_mv, 985U);
++	KUNIT_EXPECT_TRUE(test, urgent);
++
++	/* Lane 1 occupies bits [21:11]: raw 1 => 130 mV. */
++	KUNIT_EXPECT_TRUE(test,
++			  apple_pmp_lts_vcap_decode(0x00ffULL | (0x001ULL << 11), 1,
++						    &cap_mv, &urgent));
++	KUNIT_EXPECT_EQ(test, cap_mv, 130U);
++	KUNIT_EXPECT_FALSE(test, urgent);
++
++	/* Out-of-range lane is rejected. */
++	KUNIT_EXPECT_FALSE(test, apple_pmp_lts_vcap_decode(~0ULL, 5, &cap_mv, &urgent));
++}
++
+ static struct kunit_case apple_pmp_report_cases[] = {
+ 	KUNIT_CASE(pmp_ranges_t6030),
+ 	KUNIT_CASE(pmp_request_word_replay),
+@@ -398,6 +428,7 @@ static struct kunit_case apple_pmp_report_cases[] = {
+ 	KUNIT_CASE(pmp_dvfs_words),
+ 	KUNIT_CASE(pmp_ptd_irq_offsets_t8132),
+ 	KUNIT_CASE(pmp_ptd_irq_offsets_v0),
++	KUNIT_CASE(pmp_lts_vcap_decode),
+ 	{}
+ };
+ 
+diff --git a/drivers/pmdomain/apple/pmp-report-validation.h b/drivers/pmdomain/apple/pmp-report-validation.h
+index 3fdb91a..a49a059 100644
+--- a/drivers/pmdomain/apple/pmp-report-validation.h
++++ b/drivers/pmdomain/apple/pmp-report-validation.h
+@@ -106,6 +106,41 @@ static inline u32 apple_pmp_ptd_irq_vec_value(u32 old_val, u32 entry,
+ 	return (old_val & ~(mask << shift)) | ((vec & mask) << shift);
+ }
+ 
++/*
++ * LTS-VOLT-CAP PTD entry format (AppleT8132CLPC handleDashboardInterrupt):
++ *   Each P-cluster lane occupies an 11-bit field in the 64-bit PTD word:
++ *     bits [7:0]  raw voltage code (0 = no-op; 1..255 => raw * 5 + 125 mV)
++ *     bit  [8]    urgent/reason flag
++ *     bits [10:9] reserved
++ */
++#define PMP_LTS_VCAP_LANE_BITS		11U
++#define PMP_LTS_VCAP_LANE_MASK		0x7ffU
++#define PMP_LTS_VCAP_RAW_MASK		0xffU
++#define PMP_LTS_VCAP_URGENT_BIT		BIT(8)
++#define PMP_LTS_VCAP_STEP_MV		5U
++#define PMP_LTS_VCAP_BASE_MV		125U
++#define PMP_LTS_VCAP_MAX_LANES		5U
++
++static inline bool apple_pmp_lts_vcap_decode(u64 word, unsigned int lane,
++					     u16 *cap_mv, bool *urgent)
++{
++	u32 field, raw;
++
++	if (lane >= PMP_LTS_VCAP_MAX_LANES)
++		return false;
++
++	field = (word >> (lane * PMP_LTS_VCAP_LANE_BITS)) & PMP_LTS_VCAP_LANE_MASK;
++	raw = field & PMP_LTS_VCAP_RAW_MASK;
++	if (!raw)
++		return false;
++
++	if (cap_mv)
++		*cap_mv = raw * PMP_LTS_VCAP_STEP_MV + PMP_LTS_VCAP_BASE_MV;
++	if (urgent)
++		*urgent = !!(field & PMP_LTS_VCAP_URGENT_BIT);
++	return true;
++}
++
+ /*
+  * The request word for a PMP that is starting: requests made through entries,
+  * and every other bit as it was found.
+diff --git a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-report.c
+index dd2bc70..d3cbddc 100644
+--- a/drivers/pmdomain/apple/pmp-report.c
++++ b/drivers/pmdomain/apple/pmp-report.c
+@@ -80,6 +80,10 @@
+  * @fast_die_wide: read @fast_die with a 64-bit access instead of 32-bit
+  * @fast_die_entry: PTD entry index for @fast_die when PTD IRQ is supported
+  * @fast_die_irq_vec: PTD interrupt vector for @fast_die_entry (0 if unsupported)
++ * @lts_vcap: word holding the LTS voltage cap for each P-cluster lane; 0 if none
++ * @lts_vcap_lanes: number of lanes at @lts_vcap, at most 5
++ * @lts_vcap_entry: PTD entry index for @lts_vcap when PTD IRQ is supported
++ * @lts_vcap_irq_vec: PTD interrupt vector for @lts_vcap_entry (0 if unsupported)
+  * @ptd_irq_v1: true for ptd-driver-version >= 1 (4 entries/word, 8-bit slots)
+  * @running_any: the PMP runs while any bit of the 64-bit status word is set,
+  *	not only bit 0
+@@ -115,6 +119,10 @@ struct apple_pmp_report_offsets {
+ 	u32 fast_die_lanes;
+ 	u32 fast_die_entry;
+ 	u32 fast_die_irq_vec;
++	u32 lts_vcap;
++	u32 lts_vcap_lanes;
++	u32 lts_vcap_entry;
++	u32 lts_vcap_irq_vec;
+ 	/* Update aperture of every entry (8 bytes each) and SOC-DEV-DVFS range. */
+ 	u32 update;
+ 	u32 dvfs_first, dvfs_count;
+@@ -151,6 +159,11 @@ struct apple_pmp_fast_die_sub {
+ 	void *data;
+ };
+ 
++struct apple_pmp_lts_vcap_sub {
++	apple_pmp_lts_vcap_cb_t cb;
++	void *data;
++};
++
+ struct apple_pmp_report {
+ 	struct device *dev;
+ 	struct apple_pmp_dram dram;
+@@ -202,6 +215,8 @@ struct apple_pmp_report {
+ 	resource_size_t reg_size;
+ 	/* Set when apple_pmp reports a firmware crash; SRAM status may stay stale. */
+ 	bool crashed;
++	/* Serializes RMW updates to shared PTD IRQ vector-select registers. */
++	spinlock_t ptd_vec_lock;
+ 	/* Optional PTD interrupt state for FAST-DIE-CE effort notifications. */
+ 	spinlock_t fast_die_lock;
+ 	int fast_die_irq;
+@@ -211,6 +226,15 @@ struct apple_pmp_report {
+ 	u64 fast_die_irq_count;
+ 	unsigned int fast_die_sub_count;
+ 	struct apple_pmp_fast_die_sub fast_die_subs[APPLE_PMP_FAST_DIE_MAX_LANES];
++	/* Optional PTD interrupt state for LTS-VOLT-CAP notifications. */
++	spinlock_t lts_vcap_lock;
++	int lts_vcap_irq;
++	bool lts_vcap_irq_enabled;
++	bool lts_vcap_irq_disabled;
++	bool lts_vcap_sleeping;
++	u64 lts_vcap_irq_count;
++	unsigned int lts_vcap_sub_count;
++	struct apple_pmp_lts_vcap_sub lts_vcap_subs[PMP_LTS_VCAP_MAX_LANES];
+ };
+ 
+ /* A crash or deep-sleep SRAM loss can leave READY and ACK words latched. */
+@@ -501,16 +525,28 @@ static u32 apple_pmp_report_fast_die_word(const struct apple_pmp_report *rep)
+ 	return word;
+ }
+ 
+-static void apple_pmp_fast_die_irq_program_locked(struct apple_pmp_report *rep)
++static void apple_pmp_ptd_irq_program_vec(struct apple_pmp_report *rep,
++					  u32 entry, u32 vec)
+ {
+ 	const struct apple_pmp_report_offsets *offs = rep->offsets;
+-	u32 off = apple_pmp_ptd_irq_vec_off(offs->fast_die_entry, offs->ptd_irq_v1);
+-	u32 val = readl(rep->base + off);
++	u32 off = apple_pmp_ptd_irq_vec_off(entry, offs->ptd_irq_v1);
++	unsigned long flags;
++	u32 val;
+ 
+-	lockdep_assert_held(&rep->fast_die_lock);
+-	val = apple_pmp_ptd_irq_vec_value(val, offs->fast_die_entry,
+-					  offs->fast_die_irq_vec, offs->ptd_irq_v1);
++	spin_lock_irqsave(&rep->ptd_vec_lock, flags);
++	val = readl(rep->base + off);
++	val = apple_pmp_ptd_irq_vec_value(val, entry, vec, offs->ptd_irq_v1);
+ 	writel(val, rep->base + off);
++	spin_unlock_irqrestore(&rep->ptd_vec_lock, flags);
++}
++
++static void apple_pmp_fast_die_irq_program_locked(struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++
++	lockdep_assert_held(&rep->fast_die_lock);
++	apple_pmp_ptd_irq_program_vec(rep, offs->fast_die_entry,
++				      offs->fast_die_irq_vec);
+ }
+ 
+ static void apple_pmp_fast_die_irq_mask_locked(struct apple_pmp_report *rep)
+@@ -779,6 +815,279 @@ out:
+ }
+ EXPORT_SYMBOL_GPL(apple_pmp_report_fast_die_unsubscribe);
+ 
++static u64 apple_pmp_report_lts_vcap_word(const struct apple_pmp_report *rep)
++{
++	return readq(rep->base + rep->offsets->lts_vcap);
++}
++
++static void apple_pmp_lts_vcap_irq_program_locked(struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++
++	lockdep_assert_held(&rep->lts_vcap_lock);
++	apple_pmp_ptd_irq_program_vec(rep, offs->lts_vcap_entry,
++				      offs->lts_vcap_irq_vec);
++}
++
++static void apple_pmp_lts_vcap_irq_mask_locked(struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++
++	lockdep_assert_held(&rep->lts_vcap_lock);
++	writel(apple_pmp_ptd_irq_bit(offs->lts_vcap_entry),
++	       rep->base + apple_pmp_ptd_irq_en_clr_off(offs->lts_vcap_entry));
++	rep->lts_vcap_irq_enabled = false;
++}
++
++static void apple_pmp_lts_vcap_irq_unmask_locked(struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++
++	lockdep_assert_held(&rep->lts_vcap_lock);
++	apple_pmp_lts_vcap_irq_program_locked(rep);
++	writel(apple_pmp_ptd_irq_bit(offs->lts_vcap_entry),
++	       rep->base + apple_pmp_ptd_irq_en_set_off(offs->lts_vcap_entry));
++	rep->lts_vcap_irq_enabled = true;
++}
++
++static void apple_pmp_lts_vcap_dispatch_locked(struct apple_pmp_report *rep,
++					       u64 word, int err)
++{
++	unsigned int lane;
++
++	lockdep_assert_held(&rep->lts_vcap_lock);
++	for (lane = 0; lane < rep->offsets->lts_vcap_lanes; lane++) {
++		apple_pmp_lts_vcap_cb_t cb = rep->lts_vcap_subs[lane].cb;
++		u16 cap_mv = 0;
++		bool urgent = false;
++
++		if (!cb)
++			continue;
++		if (err) {
++			cb(rep->lts_vcap_subs[lane].data, 0, false, err);
++			continue;
++		}
++		if (apple_pmp_lts_vcap_decode(word, lane, &cap_mv, &urgent))
++			cb(rep->lts_vcap_subs[lane].data, cap_mv, urgent, 0);
++	}
++}
++
++/*
++ * Reading the LTS-VOLT-CAP PTD entry atomically clears its hardware interrupt
++ * pending bit. Serialize reads under lts_vcap_lock and dispatch subscribers if
++ * this read cleared a pending interrupt so callers cannot swallow an update.
++ */
++static u64 apple_pmp_report_sample_lts_vcap(struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++	unsigned long flags;
++	bool pending;
++	u64 word;
++
++	if (rep->lts_vcap_irq <= 0)
++		return apple_pmp_report_lts_vcap_word(rep);
++
++	spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++	pending = rep->lts_vcap_irq_enabled &&
++		  (readl(rep->base + apple_pmp_ptd_irq_status_off(offs->lts_vcap_entry)) &
++		   apple_pmp_ptd_irq_bit(offs->lts_vcap_entry));
++	word = apple_pmp_report_lts_vcap_word(rep);
++	if (pending && apple_pmp_report_running(rep)) {
++		rep->lts_vcap_irq_count++;
++		apple_pmp_lts_vcap_dispatch_locked(rep, word, 0);
++	}
++	spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++
++	return word;
++}
++
++static irqreturn_t apple_pmp_lts_vcap_isr(int irq, void *data)
++{
++	struct apple_pmp_report *rep = data;
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++	u32 entry = offs->lts_vcap_entry;
++	u32 bit = apple_pmp_ptd_irq_bit(entry);
++	u32 st_off = apple_pmp_ptd_irq_status_off(entry);
++	unsigned long flags;
++	unsigned int tries;
++	u64 word = 0;
++
++	spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++	if (!apple_pmp_report_fw_valid(rep)) {
++		disable_irq_nosync(irq);
++		rep->lts_vcap_irq_disabled = true;
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		return IRQ_HANDLED;
++	}
++
++	if (!(readl(rep->base + st_off) & bit)) {
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		return IRQ_NONE;
++	}
++
++	for (tries = 0; tries < 3; tries++) {
++		word = apple_pmp_report_lts_vcap_word(rep);
++		if (!(readl(rep->base + st_off) & bit))
++			break;
++	}
++	if (unlikely(tries == 3)) {
++		apple_pmp_lts_vcap_irq_mask_locked(rep);
++		dev_err_ratelimited(rep->dev,
++				    "lts-volt-cap PTD IRQ pending bit stuck set; masked\n");
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		return IRQ_HANDLED;
++	}
++
++	rep->lts_vcap_irq_count++;
++	if (apple_pmp_report_running(rep))
++		apple_pmp_lts_vcap_dispatch_locked(rep, word, 0);
++	spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++
++	return IRQ_HANDLED;
++}
++
++/**
++ * apple_pmp_report_lts_volt_cap() - read the current LTS voltage cap of a P-cluster
++ * @np: device tree node of the report region
++ * @lane: P-cluster lane in the LTS-VOLT-CAP PTD entry
++ * @cap_mv: set to the voltage cap in millivolts on success
++ * @urgent: optional; set to the urgent/reason flag on success
++ *
++ * Return: 0 on success, -ENODATA if the PMP has not published a cap for @lane
++ * (raw code 0), -EPROBE_DEFER if the region is not bound yet, -EOPNOTSUPP if
++ * the SoC has no LTS-VOLT-CAP entry, -EINVAL if @lane is out of range, or
++ * -EAGAIN if the PMP is not running.
++ */
++int apple_pmp_report_lts_volt_cap(const struct device_node *np,
++				  unsigned int lane, u16 *cap_mv, bool *urgent)
++{
++	struct apple_pmp_report *rep;
++	int ret = -EPROBE_DEFER;
++
++	rcu_read_lock();
++	rep = apple_pmp_report_find_rcu(np);
++	if (rep) {
++		const struct apple_pmp_report_offsets *offs = rep->offsets;
++
++		if (!offs->lts_vcap) {
++			ret = -EOPNOTSUPP;
++		} else if (lane >= offs->lts_vcap_lanes ||
++			   lane >= PMP_LTS_VCAP_MAX_LANES) {
++			ret = -EINVAL;
++		} else if (!apple_pmp_report_running(rep)) {
++			ret = -EAGAIN;
++		} else {
++			u64 word = apple_pmp_report_sample_lts_vcap(rep);
++
++			if (!apple_pmp_report_fw_valid(rep))
++				ret = -EAGAIN;
++			else if (apple_pmp_lts_vcap_decode(word, lane, cap_mv, urgent))
++				ret = 0;
++			else
++				ret = -ENODATA;
++		}
++	}
++	rcu_read_unlock();
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(apple_pmp_report_lts_volt_cap);
++
++/**
++ * apple_pmp_report_lts_vcap_subscribe() - register for IRQ-driven LTS voltage cap updates
++ * @np: device tree node of the report region
++ * @lane: P-cluster lane in the LTS-VOLT-CAP PTD entry
++ * @cb: callback invoked in hard-IRQ context on cap updates or firmware faults
++ * @data: opaque pointer passed to @cb
++ *
++ * Return: 0 on success, -EPROBE_DEFER if the region is not bound yet,
++ * -EOPNOTSUPP if the SoC/DT does not wire an lts-volt-cap PTD interrupt,
++ * -EINVAL if @lane or @cb is invalid, or -EBUSY if @lane already has a
++ * subscriber.
++ */
++int apple_pmp_report_lts_vcap_subscribe(const struct device_node *np,
++					unsigned int lane,
++					apple_pmp_lts_vcap_cb_t cb, void *data)
++{
++	struct apple_pmp_report *rep;
++	unsigned long flags;
++	int ret = -EPROBE_DEFER;
++
++	if (!cb)
++		return -EINVAL;
++
++	rcu_read_lock();
++	rep = apple_pmp_report_find_rcu(np);
++	if (!rep)
++		goto out;
++	if (rep->lts_vcap_irq <= 0) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++	if (lane >= rep->offsets->lts_vcap_lanes ||
++	    lane >= PMP_LTS_VCAP_MAX_LANES) {
++		ret = -EINVAL;
++		goto out;
++	}
++
++	spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++	if (rep->lts_vcap_subs[lane].cb) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++	rep->lts_vcap_subs[lane].cb = cb;
++	rep->lts_vcap_subs[lane].data = data;
++	rep->lts_vcap_sub_count++;
++	if (rep->lts_vcap_sub_count == 1 && !rep->lts_vcap_sleeping &&
++	    apple_pmp_report_fw_valid(rep))
++		apple_pmp_lts_vcap_irq_unmask_locked(rep);
++	ret = 0;
++unlock:
++	spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++out:
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(apple_pmp_report_lts_vcap_subscribe);
++
++/**
++ * apple_pmp_report_lts_vcap_unsubscribe() - unregister an LTS-VOLT-CAP IRQ callback
++ * @np: device tree node of the report region
++ * @lane: lane previously registered with apple_pmp_report_lts_vcap_subscribe()
++ * @cb: callback pointer passed at subscribe time
++ * @data: opaque pointer passed at subscribe time
++ *
++ * Returns only after any in-flight invocation of @cb has completed.
++ */
++void apple_pmp_report_lts_vcap_unsubscribe(const struct device_node *np,
++					   unsigned int lane,
++					   apple_pmp_lts_vcap_cb_t cb, void *data)
++{
++	struct apple_pmp_report *rep;
++	unsigned long flags;
++
++	rcu_read_lock();
++	rep = apple_pmp_report_find_rcu(np);
++	if (!rep || lane >= PMP_LTS_VCAP_MAX_LANES)
++		goto out;
++
++	spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++	if (rep->lts_vcap_subs[lane].cb == cb &&
++	    rep->lts_vcap_subs[lane].data == data) {
++		rep->lts_vcap_subs[lane].cb = NULL;
++		rep->lts_vcap_subs[lane].data = NULL;
++		if (rep->lts_vcap_sub_count)
++			rep->lts_vcap_sub_count--;
++		if (!rep->lts_vcap_sub_count && rep->lts_vcap_irq > 0 &&
++		    apple_sleep_pmp_sram_ok())
++			apple_pmp_lts_vcap_irq_mask_locked(rep);
++	}
++	spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++out:
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL_GPL(apple_pmp_report_lts_vcap_unsubscribe);
++
+ static void apple_pmp_start_show(struct seq_file *s, struct apple_pmp_start *st);
+ static void apple_pmp_start_stop(struct apple_pmp_start *st);
+ static bool apple_pmp_start_holding_nonseed(const struct apple_pmp_start *st, u64 *seed);
+@@ -819,19 +1128,50 @@ static int apple_pmp_report_status_show(struct seq_file *s, void *unused)
+ 		seq_printf(s, "fast_die_irq: %d enabled: %u count: %llu\n",
+ 			   rep->fast_die_irq, enabled, count);
+ 	}
++	if (rep->lts_vcap_irq > 0) {
++		unsigned long flags;
++		bool enabled;
++		u64 count;
++
++		spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++		enabled = rep->lts_vcap_irq_enabled;
++		count = rep->lts_vcap_irq_count;
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		seq_printf(s, "lts_vcap_irq: %d enabled: %u count: %llu\n",
++			   rep->lts_vcap_irq, enabled, count);
++	}
+ 	if (rep->start)
+ 		apple_pmp_start_show(s, rep->start);
+ 	apple_pmp_effort_step(PMP_EFFORT_BEFORE_READ);
+ 	/* The start mutex may have blocked us since the status read. */
+-	if (!running || !offs->fast_die || !apple_pmp_report_effort_valid(rep))
++	if (!running || !apple_pmp_report_effort_valid(rep))
+ 		return 0;
+ 
+-	effort = apple_pmp_report_sample_fast_die(rep);
+-	if (!apple_pmp_report_effort_valid(rep))
+-		return 0;
+-	for (lane = 0; lane < offs->fast_die_lanes; lane++)
+-		seq_printf(s, "lane%u: %u\n", lane,
+-			   (effort >> (lane * BITS_PER_BYTE)) & 0xff);
++	if (offs->fast_die) {
++		effort = apple_pmp_report_sample_fast_die(rep);
++		if (!apple_pmp_report_effort_valid(rep))
++			return 0;
++		for (lane = 0; lane < offs->fast_die_lanes; lane++)
++			seq_printf(s, "lane%u: %u\n", lane,
++				   (effort >> (lane * BITS_PER_BYTE)) & 0xff);
++	}
++
++	if (offs->lts_vcap) {
++		u64 lts_word = apple_pmp_report_sample_lts_vcap(rep);
++
++		if (!apple_pmp_report_effort_valid(rep))
++			return 0;
++		for (lane = 0; lane < offs->lts_vcap_lanes; lane++) {
++			u16 cap_mv = 0;
++			bool urgent = false;
++
++			if (apple_pmp_lts_vcap_decode(lts_word, lane, &cap_mv, &urgent))
++				seq_printf(s, "lts_vcap_lane%u_mv: %u urgent: %u\n",
++					   lane, cap_mv, urgent);
++			else
++				seq_printf(s, "lts_vcap_lane%u_mv: none\n", lane);
++		}
++	}
+ 
+ 	return 0;
+ }
+@@ -866,6 +1206,16 @@ static void apple_pmp_report_release(void *data)
+ 		free_irq(rep->fast_die_irq, rep);
+ 		rep->fast_die_irq = 0;
+ 	}
++	if (rep->lts_vcap_irq > 0) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++		if (apple_sleep_pmp_sram_ok())
++			apple_pmp_lts_vcap_irq_mask_locked(rep);
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		free_irq(rep->lts_vcap_irq, rep);
++		rep->lts_vcap_irq = 0;
++	}
+ 	/* The debugfs proxy drains active reads and rejects subsequent accesses. */
+ 	debugfs_remove(rep->debugfs);
+ }
+@@ -1090,6 +1440,12 @@ void apple_pmp_report_sleep(struct device *pmp, bool at_commit)
+ 			apple_pmp_fast_die_irq_mask_locked(rep);
+ 			spin_unlock_irqrestore(&rep->fast_die_lock, flags);
+ 		}
++		if (rep->lts_vcap_irq > 0) {
++			spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++			rep->lts_vcap_sleeping = true;
++			apple_pmp_lts_vcap_irq_mask_locked(rep);
++			spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		}
+ 		spin_lock_irqsave(&rep->lock, flags);
+ 		rep->sleep_request = readq(rep->base + offs->tgt_read);
+ 		withdrawn = rep->sleep_request & rep->known &
+@@ -1137,6 +1493,12 @@ void apple_pmp_report_wake(struct device *pmp, bool lost_power)
+ 			apple_pmp_fast_die_irq_mask_locked(rep);
+ 			spin_unlock_irqrestore(&rep->fast_die_lock, flags);
+ 		}
++		if (rep->lts_vcap_irq > 0) {
++			spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++			rep->lts_vcap_sleeping = true;
++			apple_pmp_lts_vcap_irq_mask_locked(rep);
++			spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		}
+ 		spin_lock_irqsave(&rep->lock, flags);
+ 		val = lost_power ? rep->sleep_request : readq(rep->base + offs->tgt_read);
+ 		if (apple_pmp_start_holding_nonseed(rep->start, &seed)) {
+@@ -1183,6 +1545,27 @@ void apple_pmp_report_wake(struct device *pmp, bool lost_power)
+ 			if (need_enable)
+ 				enable_irq(rep->fast_die_irq);
+ 		}
++		if (rep->lts_vcap_irq > 0) {
++			bool need_enable = false;
++
++			spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++			rep->lts_vcap_sleeping = false;
++			if (rep->lts_vcap_sub_count && apple_pmp_report_fw_valid(rep)) {
++				if (rep->lts_vcap_irq_disabled) {
++					rep->lts_vcap_irq_disabled = false;
++					need_enable = true;
++				}
++				apple_pmp_lts_vcap_irq_unmask_locked(rep);
++				if (apple_pmp_report_running(rep)) {
++					u64 word = apple_pmp_report_lts_vcap_word(rep);
++
++					apple_pmp_lts_vcap_dispatch_locked(rep, word, 0);
++				}
++			}
++			spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++			if (need_enable)
++				enable_irq(rep->lts_vcap_irq);
++		}
+ 	}
+ 	mutex_unlock(&apple_pmp_reports_lock);
+ }
+@@ -1209,6 +1592,15 @@ static void apple_pmp_report_mark_crashed_list(struct list_head *reports,
+ 			apple_pmp_fast_die_dispatch_locked(rep, 0, -EAGAIN);
+ 			spin_unlock_irqrestore(&rep->fast_die_lock, flags);
+ 		}
++		if (rep->lts_vcap_irq > 0) {
++			unsigned long flags;
++
++			spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++			if (apple_sleep_pmp_sram_ok())
++				apple_pmp_lts_vcap_irq_mask_locked(rep);
++			apple_pmp_lts_vcap_dispatch_locked(rep, 0, -EAGAIN);
++			spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++		}
+ 	}
+ 	rcu_read_unlock();
+ }
+@@ -2460,6 +2852,13 @@ static void apple_pmp_report_shutdown(struct platform_device *pdev)
+ 		apple_pmp_fast_die_irq_mask_locked(rep);
+ 		spin_unlock_irqrestore(&rep->fast_die_lock, flags);
+ 	}
++	if (rep && rep->lts_vcap_irq > 0 && apple_sleep_pmp_sram_ok()) {
++		unsigned long flags;
++
++		spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++		apple_pmp_lts_vcap_irq_mask_locked(rep);
++		spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++	}
+ 	if (rep && rep->floor)
+ 		pmp_floor_stop(rep->floor, "shutdown");
+ }
+@@ -2583,6 +2982,8 @@ apple_pmp_report_min_size(const struct apple_pmp_report_offsets *offs)
+ 	if (offs->fast_die)
+ 		end = max_t(resource_size_t, end,
+ 			    offs->fast_die + (offs->fast_die_wide ? sizeof(u64) : sizeof(u32)));
++	if (offs->lts_vcap)
++		end = max_t(resource_size_t, end, offs->lts_vcap + sizeof(u64));
+ 	if (offs->dvfs_count && offs->update)
+ 		end = max_t(resource_size_t, end,
+ 			    offs->update + (offs->dvfs_first + offs->dvfs_count) * sizeof(u64));
+@@ -2629,6 +3030,46 @@ static int apple_pmp_report_fast_die_irq_init(struct platform_device *pdev,
+ 	return 0;
+ }
+ 
++static int apple_pmp_report_lts_vcap_irq_init(struct platform_device *pdev,
++					      struct apple_pmp_report *rep)
++{
++	const struct apple_pmp_report_offsets *offs = rep->offsets;
++	resource_size_t need;
++	unsigned long flags;
++	int irq, ret;
++
++	if (!offs->lts_vcap || !offs->lts_vcap_irq_vec ||
++	    offs->lts_vcap_lanes > PMP_LTS_VCAP_MAX_LANES)
++		return 0;
++
++	need = max_t(resource_size_t,
++		     apple_pmp_ptd_irq_en_clr_off(offs->lts_vcap_entry),
++		     apple_pmp_ptd_irq_vec_off(offs->lts_vcap_entry, offs->ptd_irq_v1)) +
++	       sizeof(u32);
++	if (rep->reg_size < need) {
++		dev_warn(rep->dev, "report region too small for lts-volt-cap PTD IRQ\n");
++		return 0;
++	}
++
++	irq = platform_get_irq_byname_optional(pdev, "lts-volt-cap");
++	if (irq == -ENXIO || irq == 0)
++		return 0;
++	if (irq < 0)
++		return irq;
++
++	spin_lock_irqsave(&rep->lts_vcap_lock, flags);
++	apple_pmp_lts_vcap_irq_mask_locked(rep);
++	apple_pmp_lts_vcap_irq_program_locked(rep);
++	spin_unlock_irqrestore(&rep->lts_vcap_lock, flags);
++
++	ret = request_irq(irq, apple_pmp_lts_vcap_isr, 0, "apple-pmp-lts-vcap", rep);
++	if (ret)
++		return dev_err_probe(rep->dev, ret, "failed to request lts-volt-cap IRQ %d\n", irq);
++
++	rep->lts_vcap_irq = irq;
++	return 0;
++}
++
+ static int apple_pmp_report_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -2642,7 +3083,9 @@ static int apple_pmp_report_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	spin_lock_init(&rep->lock);
++	spin_lock_init(&rep->ptd_vec_lock);
+ 	spin_lock_init(&rep->fast_die_lock);
++	spin_lock_init(&rep->lts_vcap_lock);
+ 	rep->dev = dev;
+ 	rep->offsets = of_device_get_match_data(dev);
+ 	if (!rep->offsets)
+@@ -2724,6 +3167,10 @@ static int apple_pmp_report_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = apple_pmp_report_lts_vcap_irq_init(pdev, rep);
++	if (ret)
++		return ret;
++
+ 	if (rep->offsets == &apple_pmp_offsets_t600x) {
+ 		apple_pmp_agx_publish_report(rep);
+ 	} else {
+@@ -2732,7 +3179,7 @@ static int apple_pmp_report_probe(struct platform_device *pdev)
+ 		mutex_unlock(&apple_pmp_reports_lock);
+ 	}
+ 
+-	if (rep->offsets->fast_die || rep->start)
++	if (rep->offsets->fast_die || rep->offsets->lts_vcap || rep->start)
+ 		rep->debugfs = debugfs_create_file(dev_name(dev), 0400,
+ 						   apple_pmp_report_debugfs, rep,
+ 						   &apple_pmp_report_status_fops);
+@@ -2918,6 +3365,10 @@ static const struct apple_pmp_report_offsets apple_pmp_offsets_t8132 = {
+ 	.fast_die_wide = true,
+ 	.fast_die_entry = 465,
+ 	.fast_die_irq_vec = 12,
++	.lts_vcap = PMP_FLOOR_READ(475),
++	.lts_vcap_lanes = 1,
++	.lts_vcap_entry = 475,
++	.lts_vcap_irq_vec = 10,
+ 	.ptd_irq_v1 = true,
+ 	.running_any = true,
+ 	.defer_requests = true,
+diff --git a/include/linux/soc/apple/pmp-report.h b/include/linux/soc/apple/pmp-report.h
+index 5c669de..c2e0eca 100644
+--- a/include/linux/soc/apple/pmp-report.h
++++ b/include/linux/soc/apple/pmp-report.h
+@@ -43,6 +43,19 @@ int apple_pmp_report_fast_die_subscribe(const struct device_node *np,
+ void apple_pmp_report_fast_die_unsubscribe(const struct device_node *np,
+ 					   unsigned int lane,
+ 					   apple_pmp_fast_die_cb_t cb, void *data);
++int apple_pmp_report_lts_volt_cap(const struct device_node *np,
++				  unsigned int lane, u16 *cap_mv, bool *urgent);
++/*
++ * Callback invoked in hard-IRQ context when the PMP updates the LTS voltage
++ * cap (err == 0, cap_mv in mV) or reports a firmware fault (err < 0).
++ */
++typedef void (*apple_pmp_lts_vcap_cb_t)(void *data, u16 cap_mv, bool urgent, int err);
++int apple_pmp_report_lts_vcap_subscribe(const struct device_node *np,
++					unsigned int lane,
++					apple_pmp_lts_vcap_cb_t cb, void *data);
++void apple_pmp_report_lts_vcap_unsubscribe(const struct device_node *np,
++					   unsigned int lane,
++					   apple_pmp_lts_vcap_cb_t cb, void *data);
+ void apple_pmp_report_sleep(struct device *pmp, bool at_commit);
+ void apple_pmp_report_wake(struct device *pmp, bool lost_power);
+ void apple_pmp_report_mark_crashed(struct device *pmp);
+@@ -195,6 +208,30 @@ static inline void apple_pmp_report_fast_die_unsubscribe(const struct device_nod
+ {
+ }
+ 
++static inline int apple_pmp_report_lts_volt_cap(const struct device_node *np,
++						unsigned int lane, u16 *cap_mv,
++						bool *urgent)
++{
++	return -ENODEV;
++}
++
++typedef void (*apple_pmp_lts_vcap_cb_t)(void *data, u16 cap_mv, bool urgent, int err);
++
++static inline int apple_pmp_report_lts_vcap_subscribe(const struct device_node *np,
++						      unsigned int lane,
++						      apple_pmp_lts_vcap_cb_t cb,
++						      void *data)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline void apple_pmp_report_lts_vcap_unsubscribe(const struct device_node *np,
++							 unsigned int lane,
++							 apple_pmp_lts_vcap_cb_t cb,
++							 void *data)
++{
++}
++
+ static inline int apple_pmp_report_set_request(const struct device_node *report_np,
+ 					       unsigned int id, bool enable, bool no_ack)
+ {

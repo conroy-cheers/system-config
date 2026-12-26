@@ -1,0 +1,158 @@
+diff --git a/src/kboot.c b/src/kboot.c
+index 15e76c6..398bb27 100644
+--- a/src/kboot.c
++++ b/src/kboot.c
+@@ -3223,6 +3223,145 @@ static void dt_set_cpu_opp_voltages(void)
+     }
+ }
+ 
++/*
++ * Populate read-only peek records on T8132 aon-ptd from iBoot's live ADT
++ * /arm-io/aon-ptd/ptd_data_table:
++ *   - apple,power-budget-record ("2PCR" / RCP2, layout 1, 1 slot)
++ *   - apple,btm-wc-record       ("CWtb" / btWC, 3 slots: worst-case I/V droop)
++ *   - apple,btm-vdd-record      ("0vtb" / btv0, 1 slot:  VddMain rails)
++ *   - apple,btm-pi0-record      ("0mtb" / btm0, 1 slot:  Abbey PI droop ch0)
++ *   - apple,btm-pi1-record      ("1mtb" / btm1, 1 slot:  Abbey PI droop ch1)
++ *
++ * Strictly read-only peek records (no IRQ/consume aperture changes) and
++ * non-fatal on any mismatch or error.
++ */
++static void dt_set_aon_ptd_power_budget(void)
++{
++    if (chip_id != T8132)
++        return;
++
++    int anode = adt_path_offset(adt, "/arm-io/aon-ptd");
++    if (anode < 0)
++        return;
++
++    u32 table_len = 0;
++    const u8 *table = adt_getprop(adt, anode, "ptd_data_table", &table_len);
++    if (!table || table_len < 12 || (table_len % 12))
++        return;
++
++    int node = fdt_node_offset_by_compatible(dt, -1, "apple,t8132-aon-ptd");
++    if (node < 0)
++        return;
++
++    int blen = 0;
++    const fdt32_t *batt = fdt_getprop(dt, node, "apple,battery-record", &blen);
++    u32 batt_start = 0, batt_end = 0;
++    bool has_batt = batt && blen == 16;
++    if (has_batt) {
++        batt_start = fdt32_ld(&batt[2]);
++        batt_end = batt_start + fdt32_ld(&batt[3]);
++    }
++
++    bool set_budget = fdt_getprop(dt, node, "apple,power-budget-record", NULL) != NULL;
++    bool set_wc = fdt_getprop(dt, node, "apple,btm-wc-record", NULL) != NULL;
++    bool set_vdd = fdt_getprop(dt, node, "apple,btm-vdd-record", NULL) != NULL;
++    bool set_pi0 = fdt_getprop(dt, node, "apple,btm-pi0-record", NULL) != NULL;
++    bool set_pi1 = fdt_getprop(dt, node, "apple,btm-pi1-record", NULL) != NULL;
++
++    for (u32 off = 0; off + 12 <= table_len; off += 12) {
++        const u8 *row = table + off;
++        u16 version = (u16)row[4] | ((u16)row[5] << 8);
++        u16 start = (u16)row[6] | ((u16)row[7] << 8);
++        u8 slots = row[8];
++
++        if (!set_budget && (!memcmp(row, "2PCR", 4) || !memcmp(row, "RCP2", 4))) {
++            if (version != 1 || slots != 1 || start >= 0x400)
++                continue;
++            if (has_batt && start >= batt_start && start < batt_end)
++                continue;
++            fdt32_t prop[4] = {
++                cpu_to_fdt32(0x32504352U),
++                cpu_to_fdt32(1U),
++                cpu_to_fdt32(start),
++                cpu_to_fdt32(1U),
++            };
++            if (fdt_setprop(dt, node, "apple,power-budget-record", prop, sizeof(prop)) == 0) {
++                printf("FDT: AON-PTD: populated 2PCR power-budget-record at slot 0x%x\n", start);
++                set_budget = true;
++            }
++            continue;
++        }
++
++        if (!set_wc && (!memcmp(row, "CWtb", 4) || !memcmp(row, "btWC", 4))) {
++            if (slots >= 3 && slots <= 8 && (u32)start + slots <= 0x400) {
++                fdt32_t prop[4] = {
++                    cpu_to_fdt32(0x43577462U),
++                    cpu_to_fdt32(version),
++                    cpu_to_fdt32(start),
++                    cpu_to_fdt32(slots),
++                };
++                if (fdt_setprop(dt, node, "apple,btm-wc-record", prop, sizeof(prop)) == 0) {
++                    printf("FDT: AON-PTD: populated CWtb record at slot 0x%x (%u slots)\n",
++                           start, slots);
++                    set_wc = true;
++                }
++            }
++            continue;
++        }
++
++        if (!set_vdd && (!memcmp(row, "0vtb", 4) || !memcmp(row, "btv0", 4))) {
++            if (slots >= 1 && slots <= 4 && (u32)start + slots <= 0x400) {
++                fdt32_t prop[4] = {
++                    cpu_to_fdt32(0x30767462U),
++                    cpu_to_fdt32(version),
++                    cpu_to_fdt32(start),
++                    cpu_to_fdt32(slots),
++                };
++                if (fdt_setprop(dt, node, "apple,btm-vdd-record", prop, sizeof(prop)) == 0) {
++                    printf("FDT: AON-PTD: populated 0vtb record at slot 0x%x (%u slots)\n",
++                           start, slots);
++                    set_vdd = true;
++                }
++            }
++            continue;
++        }
++
++        if (!set_pi0 && (!memcmp(row, "0mtb", 4) || !memcmp(row, "btm0", 4))) {
++            if (slots >= 1 && slots <= 2 && (u32)start + slots <= 0x400) {
++                fdt32_t prop[4] = {
++                    cpu_to_fdt32(0x306d7462U),
++                    cpu_to_fdt32(version),
++                    cpu_to_fdt32(start),
++                    cpu_to_fdt32(slots),
++                };
++                if (fdt_setprop(dt, node, "apple,btm-pi0-record", prop, sizeof(prop)) == 0) {
++                    printf("FDT: AON-PTD: populated 0mtb record at slot 0x%x (%u slots)\n",
++                           start, slots);
++                    set_pi0 = true;
++                }
++            }
++            continue;
++        }
++
++        if (!set_pi1 && (!memcmp(row, "1mtb", 4) || !memcmp(row, "btm1", 4))) {
++            if (slots >= 1 && slots <= 2 && (u32)start + slots <= 0x400) {
++                fdt32_t prop[4] = {
++                    cpu_to_fdt32(0x316d7462U),
++                    cpu_to_fdt32(version),
++                    cpu_to_fdt32(start),
++                    cpu_to_fdt32(slots),
++                };
++                if (fdt_setprop(dt, node, "apple,btm-pi1-record", prop, sizeof(prop)) == 0) {
++                    printf("FDT: AON-PTD: populated 1mtb record at slot 0x%x (%u slots)\n",
++                           start, slots);
++                    set_pi1 = true;
++                }
++            }
++            continue;
++        }
++    }
++}
++
+ /*
+  * Whether one of the node's compatible strings starts with prefix. The radios are PCI functions,
+  * named by PCI vendor: "pci14e4," is Broadcom, "pci14c3," is MediaTek.
+@@ -16732,6 +16871,7 @@ int kboot_prepare_dt(void *fdt)
+     if (dt_set_cpus())
+         return -1;
+     dt_set_cpu_opp_voltages();
++    dt_set_aon_ptd_power_budget();
+     if (dt_set_smbios())
+         return -1;
+     if (dt_set_mac_addresses())

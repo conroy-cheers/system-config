@@ -7,12 +7,15 @@
 {
   imports = [
     ../../../modules/common/conroy-workstation.nix
+    "${inputs.aurora}/modules/steam.nix"
     ./hardware-configuration.nix
     ./keyboard.nix
+    ./scx-t8132.nix
   ];
 
   andromeda.development = {
     enable = true;
+    tailscale.enable = true;
     remoteBuilders.enable = true;
     nixDaemonSecrets.enable = true;
   };
@@ -54,6 +57,24 @@
         }
       );
     portalPackage = lib.mkForce pkgs.xdg-desktop-portal-hyprland;
+  };
+
+  # Aurora's ARM64 Steam client (4 KiB userpages + bundled Aurora-Proton11-9)
+  # and GameMode defaults (leave core placement to scx-t8132 rather than pinning
+  # all game/Wine/FEX helper threads onto P-cores).
+  programs.steam = {
+    enable = true;
+    package = inputs.aurora.packages.${pkgs.stdenv.hostPlatform.system}.steam;
+  };
+  programs.gamemode.settings = {
+    general = {
+      desiredgov = "schedutil";
+      defaultgov = "schedutil";
+    };
+    cpu = {
+      pin_cores = "no";
+      park_cores = "no";
+    };
   };
 
   # Published at https://api.github.com/meta

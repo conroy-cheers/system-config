@@ -38,6 +38,24 @@
       mv boot.json "$out/boot.json"
       test "$(readlink -f "$out/kernel")" = ${image}
     '';
+  boot.kernelPatches = [
+    {
+      name = "t8132-fast-die-ce-irq";
+      patch = ./fast-die-ce-irq.patch;
+    }
+    {
+      name = "t8132-lts-volt-cap-irq";
+      patch = ./lts-volt-cap-irq.patch;
+    }
+    {
+      name = "t8132-j713-smc-thermal-budget";
+      patch = ./j713-smc-thermal-budget.patch;
+    }
+    {
+      name = "t8132-smc-ppm-ptd";
+      patch = ./smc-ppm-ptd.patch;
+    }
+  ];
   boot.kernelParams = [
     "quiet"
   ];

@@ -1,0 +1,630 @@
+diff --git a/drivers/hwmon/apple-aon-ptd-hwmon.c b/drivers/hwmon/apple-aon-ptd-hwmon.c
+index 0883bcf..fef4f5e 100644
+--- a/drivers/hwmon/apple-aon-ptd-hwmon.c
++++ b/drivers/hwmon/apple-aon-ptd-hwmon.c
+@@ -19,6 +19,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/soc/apple/aon-ptd.h>
+ #include <linux/string.h>
+ #include <linux/units.h>
+ 
+@@ -287,6 +288,57 @@ static int apple_ptd_parse(struct device_node *np, const char *name,
+ 	return 0;
+ }
+ 
++static DEFINE_MUTEX(apple_ptd_budget_lock);
++static struct apple_ptd *apple_ptd_budget_dev;
++
++static void apple_ptd_budget_unregister(void *data)
++{
++	struct apple_ptd *ptd = data;
++
++	mutex_lock(&apple_ptd_budget_lock);
++	if (apple_ptd_budget_dev == ptd)
++		apple_ptd_budget_dev = NULL;
++	mutex_unlock(&apple_ptd_budget_lock);
++}
++
++/**
++ * apple_aon_ptd_read_power_budget_mw() - read firmware package thermal budget
++ * @mw: receives the package thermal budget in milliwatts on success
++ *
++ * Reads the AON-PTD "2PCR" (RCP2) peek record published by SMC firmware.
++ * Return: 0 on success, -ENODEV if no budget record is bound, -ENODATA if
++ * the record is invalid/empty, or -EAGAIN if unstable.
++ */
++int apple_aon_ptd_read_power_budget_mw(unsigned int *mw)
++{
++	struct apple_ptd_sample sample;
++	u64 uw;
++	int ret;
++
++	if (!mw)
++		return -EINVAL;
++
++	mutex_lock(&apple_ptd_budget_lock);
++	if (!apple_ptd_budget_dev || !apple_ptd_budget_dev->budget) {
++		ret = -ENODEV;
++		goto out;
++	}
++	ret = apple_ptd_stable_read(apple_ptd_peek_budget,
++				    apple_ptd_budget_dev, &sample);
++	if (ret)
++		goto out;
++	ret = apple_ptd_budget_uw(&sample, &uw);
++	if (!ret) {
++		u64 m = uw / 1000ULL;
++
++		*mw = m > UINT_MAX ? UINT_MAX : (unsigned int)m;
++	}
++out:
++	mutex_unlock(&apple_ptd_budget_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(apple_aon_ptd_read_power_budget_mw);
++
+ static int apple_ptd_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -340,6 +392,15 @@ static int apple_ptd_probe(struct platform_device *pdev)
+ 	if (IS_ERR(hwmon))
+ 		return PTR_ERR(hwmon);
+ 
++	if (has_budget) {
++		mutex_lock(&apple_ptd_budget_lock);
++		apple_ptd_budget_dev = ptd;
++		mutex_unlock(&apple_ptd_budget_lock);
++		ret = devm_add_action_or_reset(dev, apple_ptd_budget_unregister, ptd);
++		if (ret)
++			return ret;
++	}
++
+ 	device_enable_async_suspend(dev);
+ 	return 0;
+ }
+diff --git a/drivers/thermal/apple-pmp-policy-test.c b/drivers/thermal/apple-pmp-policy-test.c
+index 61f9eca..1cbcc39 100644
+--- a/drivers/thermal/apple-pmp-policy-test.c
++++ b/drivers/thermal/apple-pmp-policy-test.c
+@@ -1102,6 +1102,87 @@ static void apple_pmp_test_power_resume(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, wake_ns - state.last_ns, 700000000ULL);
+ }
+ 
++static void apple_pmp_test_smc_layer3_budget(struct kunit *test)
++{
++	struct apple_pmp_power_policy state;
++	struct apple_pmp_smc_thermal th = {
++		.skin_valid = true,
++		.skin_mc = 35000,
++		.skin_low_mc = 41000,
++		.skin_high_mc = 42000,
++		.smc_budget_valid = true,
++		.smc_budget_mw = 100000,
++	};
++	const unsigned int heavy[3] = {15000, 1000, 8000};
++	unsigned int val = 0;
++	u64 now = 0;
++	int i;
++
++	KUNIT_EXPECT_TRUE(test, apple_pmp_float_milli_decode(0x42c80000, 200000, &val));
++	KUNIT_EXPECT_EQ(test, val, 100000U);
++	KUNIT_EXPECT_TRUE(test, apple_pmp_float_milli_decode(0x42280000, 120000, &val));
++	KUNIT_EXPECT_EQ(test, val, 42000U);
++	KUNIT_EXPECT_FALSE(test, apple_pmp_float_milli_decode(0xbf800000, 200000, &val));
++
++	/* Cool skin (< 38 C) allows full 28 W envelope even with hot die (95 C). */
++	apple_pmp_power_init(&state);
++	apple_pmp_power_set_active(&state, 7);
++	for (i = 0; i < 60; i++)
++		apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 95000, 0, &th);
++	KUNIT_EXPECT_TRUE(test, state.smc_active);
++	KUNIT_EXPECT_EQ(test, state.allowed_mw, APPLE_PMP_J713_PEAK_MW);
++	KUNIT_EXPECT_EQ(test, state.level[0], 0U);
++	KUNIT_EXPECT_EQ(test, state.level[2], 0U);
++
++	/* Warm skin (39.5 C, halfway through 38..41 C ramp) tapers midway between 28 W and 10 W
++	 * and throttles CPU before GPU (weight 1 vs 4).
++	 */
++	th.skin_mc = 39500;
++	for (i = 0; i < 32; i++)
++		apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 95000, 0, &th);
++	KUNIT_EXPECT_GT(test, state.allowed_mw, 17000);
++	KUNIT_EXPECT_LT(test, state.allowed_mw, 21000);
++	KUNIT_EXPECT_GT(test, state.level[0], state.level[2]);
++
++	/* Hot skin (> 42 C) ratchets sustainable_mw down below 10 W. */
++	th.skin_mc = 43000;
++	for (i = 0; i < 60; i++)
++		apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 95000, 0, &th);
++	KUNIT_EXPECT_LT(test, state.sustainable_mw, APPLE_PMP_J713_SUSTAINABLE_MW);
++	KUNIT_EXPECT_LE(test, state.allowed_mw, state.sustainable_mw);
++
++	/* Cooling back down at idle recovers sustainable_mw to J713 10 W baseline. */
++	th.skin_mc = 35000;
++	for (i = 0; i < 80; i++) {
++		const unsigned int idle[3] = {500, 200, 0};
++
++		apple_pmp_power_sample_smc(&state, now += 500000000ULL, idle, 45000, 0, &th);
++	}
++	KUNIT_EXPECT_EQ(test, state.sustainable_mw, APPLE_PMP_J713_SUSTAINABLE_MW);
++	KUNIT_EXPECT_EQ(test, state.allowed_mw, APPLE_PMP_J713_PEAK_MW);
++
++	/* Explicit AON-PTD 2PCR, SMC msPm, and SMC mTPL clamp allowed_mw directly. */
++	th.ptd_budget_valid = true;
++	th.ptd_budget_mw = 12000;
++	apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 90000, 0, &th);
++	KUNIT_EXPECT_EQ(test, state.allowed_mw, 12000);
++
++	th.smc_budget_mw = 9000;
++	apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 90000, 0, &th);
++	KUNIT_EXPECT_EQ(test, state.allowed_mw, 9000);
++
++	th.tpl = 3;
++	apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 90000, 0, &th);
++	KUNIT_EXPECT_EQ(test, state.allowed_mw, 6000);
++
++	/* Rail telemetry fault still fails closed immediately. */
++	apple_pmp_power_sample_smc(&state, now += 500000000ULL, heavy, 50000, -EIO, &th);
++	KUNIT_EXPECT_TRUE(test, state.fault);
++	KUNIT_EXPECT_EQ(test, state.level[0], 8U);
++	KUNIT_EXPECT_EQ(test, state.level[1], 8U);
++	KUNIT_EXPECT_EQ(test, state.level[2], 8U);
++}
++
+ static struct kunit_case apple_pmp_policy_cases[] = {
+ 	KUNIT_CASE(apple_pmp_test_fault_recovery),
+ 	KUNIT_CASE(apple_pmp_test_poll_cadence),
+@@ -1124,6 +1205,7 @@ static struct kunit_case apple_pmp_policy_cases[] = {
+ 	KUNIT_CASE(apple_pmp_test_unbudgeted_dark),
+ 	KUNIT_CASE(apple_pmp_test_unbudgeted_missing),
+ 	KUNIT_CASE(apple_pmp_test_power_resume),
++	KUNIT_CASE(apple_pmp_test_smc_layer3_budget),
+ 	{},
+ };
+ 
+diff --git a/drivers/thermal/apple-pmp-thermal.c b/drivers/thermal/apple-pmp-thermal.c
+index 5509db7..1f99a0e 100644
+--- a/drivers/thermal/apple-pmp-thermal.c
++++ b/drivers/thermal/apple-pmp-thermal.c
+@@ -24,6 +24,7 @@
+ #include <linux/percpu.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_qos.h>
++#include <linux/soc/apple/aon-ptd.h>
+ #include <linux/soc/apple/cpufreq-thermal.h>
+ #include <linux/soc/apple/pmp-temps.h>
+ #include <linux/soc/apple/pmp-telemetry.h>
+@@ -70,6 +71,8 @@ static struct {
+ 	struct device *power_hwmon;
+ 	unsigned int rail_mw[3];
+ 	u64 validated_smc_gen;
++	bool smc_has_tvs0, smc_has_tvs1, smc_has_mspm, smc_has_mtpl;
++	int smc_skin_low_mc, smc_skin_high_mc;
+ 	int power_error;
+ 	u64 gpu_epoch;
+ 	bool gpu_published;
+@@ -116,12 +119,14 @@ static int apple_pmp_power_status(char *buffer, const struct kernel_param *kp)
+ 
+ 	guard(mutex)(&pmp_thermal.lock);
+ 	return scnprintf(buffer, PAGE_SIZE,
+-		"ns=%llu p_mw=%u e_mw=%u gpu_mw=%u total_mw=%d sustainable_mw=%d allowed_mw=%d credit_mj=%lld filtered_mc=%d p_level=%u e_level=%u gpu_level=%u fault=%d error=%d budget=%d\n",
++		"ns=%llu p_mw=%u e_mw=%u gpu_mw=%u total_mw=%d sustainable_mw=%d allowed_mw=%d credit_mj=%lld filtered_mc=%d p_level=%u e_level=%u gpu_level=%u fault=%d error=%d budget=%d smc_l3=%d skin_mc=%d skin_low_mc=%d skin_high_mc=%d smc_budget_mw=%u ptd_budget_mw=%u tpl=%d\n",
+ 		p->last_ns, pmp_thermal.rail_mw[0], pmp_thermal.rail_mw[1],
+ 		pmp_thermal.rail_mw[2], p->total_mw, p->sustainable_mw,
+ 		p->allowed_mw, p->credit_mj, p->filtered_mc,
+ 		p->level[0], p->level[1], p->level[2], p->fault, pmp_thermal.power_error,
+-		!p->unbudgeted);
++		!p->unbudgeted, p->smc_active, p->skin_mc,
++		p->skin_low_mc, p->skin_high_mc,
++		p->smc_budget_mw, p->ptd_budget_mw, p->tpl);
+ }
+ static const struct kernel_param_ops apple_pmp_power_status_ops = {
+ 	.get = apple_pmp_power_status,
+@@ -132,7 +137,30 @@ static const smc_key apple_pmp_power_keys[] = {
+ 	SMC_KEY(PP0b), SMC_KEY(PPbb), SMC_KEY(PP1b),
+ };
+ 
+-static int apple_pmp_power_read_rails(unsigned int mw[3])
++static bool apple_pmp_smc_key_is(struct apple_smc *smc, smc_key key,
++				 u32 type_code, u8 size)
++{
++	struct apple_smc_key_info info;
++
++	if (apple_smc_get_key_info(smc, key, &info))
++		return false;
++	return info.size == size && info.type_code == type_code &&
++	       (info.flags & APPLE_SMC_READABLE);
++}
++
++static bool apple_pmp_smc_read_flt_milli(struct apple_smc *smc, smc_key key,
++					 unsigned int max_milli,
++					 unsigned int *out)
++{
++	__le32 bits;
++
++	if (apple_smc_read(smc, key, &bits, sizeof(bits)) != sizeof(bits))
++		return false;
++	return apple_pmp_float_milli_decode(le32_to_cpu(bits), max_milli, out);
++}
++
++static int apple_pmp_power_read_rails(unsigned int mw[3],
++				      struct apple_pmp_smc_thermal *th)
+ {
+ 	struct device_node *np;
+ 	struct platform_device *pdev;
+@@ -141,6 +169,7 @@ static int apple_pmp_power_read_rails(unsigned int mw[3])
+ 	unsigned int i;
+ 	int ret = -EPROBE_DEFER;
+ 
++	memset(th, 0, sizeof(*th));
+ 	np = of_find_compatible_node(NULL, NULL, "apple,t8132-smc");
+ 	if (!np)
+ 		return -ENODEV;
+@@ -162,6 +191,8 @@ static int apple_pmp_power_read_rails(unsigned int mw[3])
+ 		goto out;
+ 	}
+ 	if (!smc->bind_gen || smc->bind_gen != pmp_thermal.validated_smc_gen) {
++		unsigned int val;
++
+ 		pmp_thermal.validated_smc_gen = 0;
+ 		for (i = 0; i < ARRAY_SIZE(apple_pmp_power_keys); i++) {
+ 			struct apple_smc_key_info info;
+@@ -178,6 +209,25 @@ static int apple_pmp_power_read_rails(unsigned int mw[3])
+ 				goto out;
+ 			}
+ 		}
++		/* Optional J713 SMC Layer 3 thermal telemetry & targets. */
++		pmp_thermal.smc_has_tvs0 =
++			apple_pmp_smc_key_is(smc, SMC_KEY(TVS0), _SMC_KEY("flt "), 4);
++		pmp_thermal.smc_has_tvs1 =
++			apple_pmp_smc_key_is(smc, SMC_KEY(TVS1), _SMC_KEY("flt "), 4);
++		pmp_thermal.smc_has_mspm =
++			apple_pmp_smc_key_is(smc, SMC_KEY(msPm), _SMC_KEY("flt "), 4);
++		pmp_thermal.smc_has_mtpl =
++			apple_pmp_smc_key_is(smc, SMC_KEY(mTPL), _SMC_KEY("si32"), 4);
++		pmp_thermal.smc_skin_low_mc = APPLE_PMP_J713_SKIN_LOW_MC;
++		pmp_thermal.smc_skin_high_mc = APPLE_PMP_J713_SKIN_HIGH_MC;
++		if (apple_pmp_smc_key_is(smc, SMC_KEY(mlmS), _SMC_KEY("flt "), 4) &&
++		    apple_pmp_smc_read_flt_milli(smc, SMC_KEY(mlmS), 100000, &val) &&
++		    val >= 35000 && val <= 44000)
++			pmp_thermal.smc_skin_low_mc = val;
++		if (apple_pmp_smc_key_is(smc, SMC_KEY(mlMS), _SMC_KEY("flt "), 4) &&
++		    apple_pmp_smc_read_flt_milli(smc, SMC_KEY(mlMS), 100000, &val) &&
++		    val >= pmp_thermal.smc_skin_low_mc + 500 && val <= 45000)
++			pmp_thermal.smc_skin_high_mc = val;
+ 		pmp_thermal.validated_smc_gen = smc->bind_gen;
+ 	}
+ 	for (i = 0; i < ARRAY_SIZE(apple_pmp_power_keys); i++) {
+@@ -197,6 +247,37 @@ static int apple_pmp_power_read_rails(unsigned int mw[3])
+ 			goto out;
+ 		}
+ 	}
++
++	th->skin_low_mc = pmp_thermal.smc_skin_low_mc;
++	th->skin_high_mc = pmp_thermal.smc_skin_high_mc;
++	if (pmp_thermal.smc_has_tvs0 || pmp_thermal.smc_has_tvs1) {
++		unsigned int s0 = 0, s1 = 0;
++		bool v0 = pmp_thermal.smc_has_tvs0 &&
++			  apple_pmp_smc_read_flt_milli(smc, SMC_KEY(TVS0), 120000, &s0) &&
++			  s0 >= 1000;
++		bool v1 = pmp_thermal.smc_has_tvs1 &&
++			  apple_pmp_smc_read_flt_milli(smc, SMC_KEY(TVS1), 120000, &s1) &&
++			  s1 >= 1000;
++
++		if (v0 || v1) {
++			th->skin_valid = true;
++			th->skin_mc = max(v0 ? s0 : 0U, v1 ? s1 : 0U);
++		}
++	}
++	if (pmp_thermal.smc_has_mspm) {
++		unsigned int budget = 0;
++
++		if (apple_pmp_smc_read_flt_milli(smc, SMC_KEY(msPm), 200000, &budget)) {
++			th->smc_budget_valid = true;
++			th->smc_budget_mw = budget;
++		}
++	}
++	if (pmp_thermal.smc_has_mtpl) {
++		s32 tpl = 0;
++
++		if (!apple_smc_read_s32(smc, SMC_KEY(mTPL), &tpl) && tpl >= 0 && tpl <= 4)
++			th->tpl = tpl;
++	}
+ 	ret = 0;
+ out:
+ 	device_unlock(dev);
+@@ -210,7 +291,8 @@ out:
+ static void apple_pmp_power_work(struct work_struct *work)
+ {
+ 	struct apple_pmp_power_policy *p = &pmp_thermal.power;
+-	unsigned int mw[3] = {}, active = BIT(0) | BIT(1);
++	struct apple_pmp_smc_thermal smc_th;
++	unsigned int mw[3] = {}, active = BIT(0) | BIT(1), ptd_mw = 0;
+ 	/* Tag the read before sleeping in SMC. A replacement consumer must wait
+ 	 * for a read started in its own epoch, even if detach/attach was brief.
+ 	 */
+@@ -219,7 +301,11 @@ static void apple_pmp_power_work(struct work_struct *work)
+ 	u64 now;
+ 	int ret;
+ 
+-	ret = apple_pmp_power_read_rails(mw);
++	ret = apple_pmp_power_read_rails(mw, &smc_th);
++	if (!ret && !apple_aon_ptd_read_power_budget_mw(&ptd_mw) && ptd_mw >= 3000) {
++		smc_th.ptd_budget_valid = true;
++		smc_th.ptd_budget_mw = ptd_mw;
++	}
+ 	/* The running reader cannot read zero on both CPU rails. A firmware
+ 	 * reset/all-zero image must not refill the energy bucket; an idle
+ 	 * system may still draw well under 0.1 W on all three rails.
+@@ -288,7 +374,9 @@ static void apple_pmp_power_work(struct work_struct *work)
+ 			start = !p->zero_ns;
+ 			held = apple_pmp_power_missing(p, now);
+ 		} else {
+-			apple_pmp_power_sample(p, now, mw, pmp_thermal.cached_mc, ret);
++			apple_pmp_power_sample_smc(p, now, mw,
++						   pmp_thermal.cached_mc,
++						   ret, &smc_th);
+ 		}
+ 		pub = (active & BIT(2)) && p->last_ns &&
+ 		      (!held || pmp_thermal.gpu_published);
+diff --git a/include/linux/soc/apple/aon-ptd.h b/include/linux/soc/apple/aon-ptd.h
+new file mode 100644
+index 0000000..13cc041
+--- /dev/null
++++ b/include/linux/soc/apple/aon-ptd.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
++#ifndef _LINUX_SOC_APPLE_AON_PTD_H_
++#define _LINUX_SOC_APPLE_AON_PTD_H_
++
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++
++#if IS_REACHABLE(CONFIG_SENSORS_APPLE_AON_PTD)
++int apple_aon_ptd_read_power_budget_mw(unsigned int *mw);
++#else
++static inline int apple_aon_ptd_read_power_budget_mw(unsigned int *mw)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif /* _LINUX_SOC_APPLE_AON_PTD_H_ */
+diff --git a/include/linux/soc/apple/pmp-power-policy.h b/include/linux/soc/apple/pmp-power-policy.h
+index 5b9f563..64741eb 100644
+--- a/include/linux/soc/apple/pmp-power-policy.h
++++ b/include/linux/soc/apple/pmp-power-policy.h
+@@ -13,16 +13,70 @@
+ #define APPLE_PMP_BURST_MW 20000
+ #define APPLE_PMP_POWER_STALE_NS 3000000000ULL
+ 
++/*
++ * J713 SMC/CLPC grounded Layer 3 parameters:
++ * - Sustainable baseline: 10 W (ADT /arm-io/pmgr/clpc pkg-sustainable-power-target)
++ * - Skin limits: 41.0 C lower / 42.0 C upper (SMC mlmS / mlMS), with a 3 C
++ *   approach ramp starting at 38.0 C (matching SMC meU0/meU1 knee).
++ * - Peak envelope while chassis skin is cool: 28 W on CPU+GPU rails
++ *   (Layer 1 FAST-DIE-CE 110 C + LTS-VOLT-CAP 105 C/986 mV + 106-115 C die
++ *   guard remain active independently).
++ */
++#define APPLE_PMP_J713_SUSTAINABLE_MW		10000
++#define APPLE_PMP_J713_MIN_SUSTAINABLE_MW	5000
++#define APPLE_PMP_J713_PEAK_MW			28000
++#define APPLE_PMP_J713_SKIN_LOW_MC		41000
++#define APPLE_PMP_J713_SKIN_HIGH_MC		42000
++#define APPLE_PMP_J713_SKIN_RAMP_MC		3000
++#define APPLE_PMP_SMC_UNCAPPED_MW		99500U
++
++struct apple_pmp_smc_thermal {
++	bool skin_valid;
++	int skin_mc;
++	int skin_low_mc;
++	int skin_high_mc;
++	bool smc_budget_valid;
++	unsigned int smc_budget_mw;
++	bool ptd_budget_valid;
++	unsigned int ptd_budget_mw;
++	int tpl;
++};
++
+ struct apple_pmp_power_policy {
+ 	/* zero_ns: the last zero CPU rail read since the last real sample, or 0. */
+ 	unsigned long long last_ns, change_ns, tune_ns, zero_ns;
+ 	long long credit_mj;
+ 	int sustainable_mw, allowed_mw, total_mw, filtered_mc;
++	int skin_mc, skin_low_mc, skin_high_mc;
++	unsigned int smc_budget_mw, ptd_budget_mw;
++	int tpl;
+ 	unsigned int level[3], next_release, good;
+ 	unsigned int active;
+-	bool initialized, fault, unbudgeted;
++	bool initialized, fault, unbudgeted, smc_active;
+ };
+ 
++/* SMC little-endian IEEE binary32 positive scalar -> milli-units (mW or mC). */
++static inline bool apple_pmp_float_milli_decode(unsigned int bits,
++						unsigned int max_milli,
++						unsigned int *out)
++{
++	unsigned int exponent = (bits >> 23) & 255;
++	unsigned long long value;
++
++	if ((bits >> 31) || exponent > 135)
++		return false;
++	if (exponent < 100) {
++		*out = 0;
++		return true;
++	}
++	value = ((bits & 0x7fffff) | 0x800000ULL) * 1000ULL;
++	value >>= 150 - exponent;
++	if (value > max_milli)
++		return false;
++	*out = value;
++	return true;
++}
++
+ /* SMC little-endian IEEE binary32 Watts -> mW. Reject NaN/Inf, negative,
+  * or >50 W per rail rather than overflowing or interpreting errors as idle.
+  */
+@@ -305,6 +359,159 @@ static inline void apple_pmp_power_sample(struct apple_pmp_power_policy *s,
+ 	}
+ }
+ 
++/*
++ * SMC-grounded Layer 3 power policy for fanless J713 (M4 MacBook Air).
++ *
++ * Driven by t8132smc's live skin/thermal telemetry (TVS0/TVS1 against mlmS/mlMS,
++ * msPm, mTPL) and optional AON-PTD "2PCR" Package Thermal Budget, anchored to
++ * J713's ADT pkg-sustainable-power-target (10 W). Falls back verbatim to
++ * apple_pmp_power_sample() when no SMC Layer 3 telemetry is available.
++ * All fail-closed rail fault, gap, and startup invariants are preserved.
++ */
++static inline void apple_pmp_power_sample_smc(struct apple_pmp_power_policy *s,
++		unsigned long long now, const unsigned int mw[3], int mc,
++		int error, const struct apple_pmp_smc_thermal *t)
++{
++	unsigned long long dt = s->last_ns ? now - s->last_ns : 0;
++	unsigned long long ms = dt / 1000000ULL;
++	static const unsigned int weight[3] = {1, 1, 4};
++	unsigned int i, chosen = 3;
++	bool gap = apple_pmp_power_since(s, now) > 2000000000ULL;
++	int low_mc, high_mc, skin_budget_mw, allowed_mw;
++
++	if (!t || (!t->skin_valid && !t->smc_budget_valid && !t->ptd_budget_valid)) {
++		apple_pmp_power_sample(s, now, mw, mc, error);
++		return;
++	}
++
++	if (error || gap) {
++		apple_pmp_power_fail(s);
++		s->last_ns = now;
++		s->zero_ns = 0;
++		return;
++	}
++	s->zero_ns = 0;
++	if (s->last_ns && dt < 400000000ULL)
++		return;
++	s->last_ns = now;
++	s->total_mw = 0;
++	for (i = 0; i < 3; i++)
++		if (s->active & (1U << i))
++			s->total_mw += mw[i];
++
++	low_mc = t->skin_low_mc;
++	if (low_mc < 35000 || low_mc > 44000)
++		low_mc = APPLE_PMP_J713_SKIN_LOW_MC;
++	high_mc = t->skin_high_mc;
++	if (high_mc < low_mc + 500 || high_mc > 45000)
++		high_mc = low_mc + 1000;
++	s->skin_low_mc = low_mc;
++	s->skin_high_mc = high_mc;
++
++	if (!s->initialized) {
++		s->initialized = true;
++		s->filtered_mc = mc;
++		s->tune_ns = now;
++	}
++	if (!s->smc_active && !s->unbudgeted) {
++		s->smc_active = true;
++		s->sustainable_mw = APPLE_PMP_J713_SUSTAINABLE_MW;
++		s->credit_mj = 0;
++		if (t->skin_valid)
++			s->skin_mc = t->skin_mc;
++	}
++	if (++s->good > 3)
++		s->good = 3;
++	if (s->good < 3)
++		return;
++	s->fault = false;
++	s->filtered_mc += (mc - s->filtered_mc) * (long long)ms / (long long)(5000 + ms);
++	if (t->skin_valid) {
++		if (!s->skin_mc)
++			s->skin_mc = t->skin_mc;
++		else
++			s->skin_mc += (t->skin_mc - s->skin_mc) * (long long)ms /
++				      (long long)(5000 + ms);
++	}
++	s->smc_budget_mw = t->smc_budget_valid ? t->smc_budget_mw : 0;
++	s->ptd_budget_mw = t->ptd_budget_valid ? t->ptd_budget_mw : 0;
++	s->tpl = t->tpl;
++
++	if (s->unbudgeted) {
++		if (now - s->change_ns >= 1000000000ULL)
++			apple_pmp_power_release(s, now, weight);
++		return;
++	}
++
++	if (now - s->tune_ns >= 2000000000ULL) {
++		s->tune_ns = now;
++		if (t->skin_valid) {
++			if (s->skin_mc > high_mc) {
++				int step = (s->skin_mc - high_mc) / 4;
++
++				if (step < 125)
++					step = 125;
++				if (step > 1000)
++					step = 1000;
++				s->sustainable_mw -= step;
++			} else if (s->skin_mc < low_mc &&
++				   s->sustainable_mw < APPLE_PMP_J713_SUSTAINABLE_MW) {
++				s->sustainable_mw += 250;
++				if (s->sustainable_mw > APPLE_PMP_J713_SUSTAINABLE_MW)
++					s->sustainable_mw = APPLE_PMP_J713_SUSTAINABLE_MW;
++			}
++			if (s->sustainable_mw < APPLE_PMP_J713_MIN_SUSTAINABLE_MW)
++				s->sustainable_mw = APPLE_PMP_J713_MIN_SUSTAINABLE_MW;
++		}
++	}
++
++	if (!t->skin_valid) {
++		skin_budget_mw = s->sustainable_mw;
++	} else if (s->skin_mc <= low_mc - APPLE_PMP_J713_SKIN_RAMP_MC) {
++		skin_budget_mw = APPLE_PMP_J713_PEAK_MW;
++	} else if (s->skin_mc >= low_mc) {
++		skin_budget_mw = s->sustainable_mw;
++	} else {
++		int headroom = APPLE_PMP_J713_PEAK_MW - s->sustainable_mw;
++
++		skin_budget_mw = s->sustainable_mw +
++			(int)((long long)headroom * (low_mc - s->skin_mc) /
++			      APPLE_PMP_J713_SKIN_RAMP_MC);
++	}
++
++	allowed_mw = skin_budget_mw;
++	if (t->ptd_budget_valid && t->ptd_budget_mw >= 3000 &&
++	    (int)t->ptd_budget_mw < allowed_mw)
++		allowed_mw = t->ptd_budget_mw;
++	if (t->smc_budget_valid && t->smc_budget_mw >= 3000 &&
++	    t->smc_budget_mw < APPLE_PMP_SMC_UNCAPPED_MW &&
++	    (int)t->smc_budget_mw < allowed_mw)
++		allowed_mw = t->smc_budget_mw;
++	if (t->tpl >= 3 && allowed_mw > 6000)
++		allowed_mw = 6000;
++	else if (t->tpl == 2 && allowed_mw > 10000)
++		allowed_mw = 10000;
++	if (allowed_mw < 4000)
++		allowed_mw = 4000;
++	if (allowed_mw > APPLE_PMP_J713_PEAK_MW)
++		allowed_mw = APPLE_PMP_J713_PEAK_MW;
++	s->allowed_mw = allowed_mw;
++
++	if (now - s->change_ns < 1000000000ULL)
++		return;
++	if (s->total_mw > s->allowed_mw + 500) {
++		for (i = 0; i < 3; i++)
++			if ((s->active & (1U << i)) && s->level[i] < 8 && (chosen == 3 ||
++			    mw[i] * weight[chosen] > mw[chosen] * weight[i]))
++				chosen = i;
++		if (chosen < 3)
++			s->level[chosen]++;
++		s->change_ns = now;
++	} else if (s->total_mw < s->allowed_mw - 1000) {
++		apple_pmp_power_release(s, now, weight);
++	}
++}
++
+ /* Atomic publication contains the sample time and restriction together.
+  * Zero, stale, future or malformed publications all select full protection.
+  */

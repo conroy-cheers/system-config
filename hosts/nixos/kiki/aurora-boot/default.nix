@@ -8,7 +8,13 @@
   ...
 }:
 let
-  inherit (config.aurora.hardware.packages) aura uboot;
+  aura = config.aurora.hardware.packages.aura.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      ./aura-cpu-opp-voltages.patch
+      ./aura-aon-ptd-power-budget.patch
+    ];
+  });
+  inherit (config.aurora.hardware.packages) uboot;
   inherit (config.boot.kernelPackages) kernel;
   scripts = "${inputs.aurora}/scripts";
   espPartUuid = "019ba75e-a602-4790-a6cf-40b503db40fd";
@@ -90,6 +96,8 @@ let
   };
 in
 {
+  imports = [ ./stage2.nix ];
+
   system.build = {
     auroraLauncher = launcher;
     auroraBoot = bootFiles;
