@@ -117,6 +117,7 @@
     extraGroups = [
       "wheel"
       "networkmanager"
+      "dialout"
     ];
     openssh.authorizedKeys.keys = [
       (import ../../../modules/common/corncheese-development/ssh-identities.nix).conroy-home.publicKey
