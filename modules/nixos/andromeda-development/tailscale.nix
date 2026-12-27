@@ -11,10 +11,6 @@ let
 in
 {
   config = lib.mkIf cfg.tailscale.enable {
-    age.secrets."andromeda.tailscale.env" = {
-      rekeyFile = lib.repoSecret "andromeda/tailscale/key.age";
-    };
-
     # make the tailscale command usable to users
     environment.systemPackages = [ pkgs.tailscale ];
 
