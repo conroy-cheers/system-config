@@ -97,7 +97,7 @@
 
     # Generalized Apple Silicon CLPC/thermal/power/scheduler fork branches
     linux-aurora = {
-      url = "github:conroy-cheers/linux/clpc-parity";
+      url = "github:conroy-cheers/linux/clpc-refactor";
       flake = false;
     };
     aura-clpc = {

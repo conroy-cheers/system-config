@@ -2550,16 +2550,16 @@
     "linux-aurora": {
       "flake": false,
       "locked": {
-        "lastModified": 1798257939,
-        "narHash": "sha256-mvc8z0HWAdY3ftAg3L1keMC6OIUwcq03sCnPYTRP79Q=",
+        "lastModified": 1798377939,
+        "narHash": "sha256-rAUYgnSNNWn8B+6Sws2+/KvVBiYEZmtYPqKI+5NObGc=",
         "owner": "conroy-cheers",
         "repo": "linux",
-        "rev": "1541965f62d1ae5bc3b4aab7216720b5b02ca935",
+        "rev": "1ad20b05d7f1f89bd3af0875101f6bd965dfb5c2",
         "type": "github"
       },
       "original": {
         "owner": "conroy-cheers",
-        "ref": "clpc-parity",
+        "ref": "clpc-refactor",
         "repo": "linux",
         "type": "github"
       }
