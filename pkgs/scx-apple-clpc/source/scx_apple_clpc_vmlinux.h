@@ -64,6 +64,8 @@ struct sched_ext_entity {
 	u64 dsq_vtime;
 };
 
+#define PF_KTHREAD	0x00200000
+
 struct task_struct {
 	unsigned int flags;
 	int static_prio;
@@ -192,6 +194,25 @@ enum scx_wake_flags {
 	SCX_WAKE_TTWU		= 1 << 3,
 	SCX_WAKE_SYNC		= 1 << 4,
 };
+
+/*
+ * The argument of apple_pmp_thermal's apple_pmp_sched_telem_tp tracepoint. Only
+ * the names and types matter: libbpf takes each offset from the module's BTF.
+ */
+struct apple_pmp_sched_telem {
+	u32 nr_pcores;
+	u32 p_mw;
+	u32 e_mw;
+	u32 gpu_mw;
+	u32 pkg_mw;
+	u32 util_mw;
+	u32 bg_mw;
+	u32 skin_mc;
+	u32 rec_p_cores;
+	u32 low_power;
+	u32 high_e;
+	u32 pcore_mw[32];
+} __attribute__((preserve_access_index));
 
 /* sched_ext & cpumask kfuncs */
 extern s32 scx_bpf_create_dsq(u64 dsq_id, s32 node) __weak __ksym;

@@ -14,6 +14,8 @@
 #define DSQ_P			1ULL
 #define DSQ_UTIL		2ULL
 #define DSQ_BG			3ULL
+#define NR_SHARED_DSQS		4U
+#define DSQ_PIN_BASE		64ULL	/* + CPU: user tasks that can only run there */
 
 /* Task QoS classes matching macOS XNU Clutch + SMC 0x0c02/0x0c03 */
 #define TASK_CLASS_NORMAL	0U
@@ -51,27 +53,16 @@
 #define SLICE_BG_NS		1500000ULL	/* 1.5 ms for background */
 
 /*
- * Versioned kernel-direct 4 ms push payload (matches struct apple_pmp_sched_telem
- * v2 in drivers/thermal/apple-pmp-thermal.c). Validated by version + exact sizeof.
+ * Forward progress. Foreground work goes first, but a waiting utility or
+ * background queue always gets a turn: at least every *_TURN_NS, sooner the
+ * more tasks wait, so that each of them runs about every QUEUE_ROUND_NS.
  */
-#define SCX_APPLE_KPUSH_VERSION	2U
-
-struct scx_apple_kpush {
-	unsigned int version;
-	unsigned int nr_pcores;
-	unsigned int nr_clusters;
-	unsigned int p_mw;
-	unsigned int e_mw;
-	unsigned int gpu_mw;
-	unsigned int pkg_mw;
-	unsigned int util_mw;
-	unsigned int bg_mw;
-	unsigned int skin_mc;
-	unsigned int rec_p_cores;
-	unsigned int low_power;
-	unsigned int high_e;
-	unsigned int pcore_mw[SCX_APPLE_MAX_P_CPUS];
-};
+#define UTIL_TURN_NS		10000000ULL	/* 10 ms */
+#define BG_TURN_NS		20000000ULL	/* 20 ms */
+#define QUEUE_ROUND_NS		500000000ULL	/* 500 ms */
+#define TURN_MIN_NS		1000000ULL	/* 1 ms: at most ~2 CPUs per queue */
+#define DEADLINE_MAX_NS		400000000ULL	/* 400 ms: furthest a low weight defers */
+#define WEIGHT_MAX		1000U		/* about nice -10 */
 
 struct scx_apple_telem {
 	unsigned int p_mw;		/* P-cluster power (mW) */
@@ -106,6 +97,8 @@ struct scx_apple_stats {
 	unsigned long long nr_bg_sfi_pauses;
 	unsigned long long nr_lat_boosts;
 	unsigned long long nr_kern_pushes;
+	unsigned long long nr_turns;	/* guaranteed utility/background turns */
+	unsigned long long nr_enq_pin;
 	unsigned int kern_push_active;
 	unsigned int rot_engaged;
 	unsigned long long pref_mask;

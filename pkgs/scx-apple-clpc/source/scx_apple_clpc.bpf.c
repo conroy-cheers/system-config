@@ -9,11 +9,12 @@
  *    thermal spreading, energy-weighted residency, and runtime-loaded ADT thresholds.
  * 3. SMC-TO-PPM 0x0c02 (utility_) & 0x0c03 (background_) two-stage PI + SFI throttling.
  * 4. Anti-droop schedutil cpuperf handoff with runtime-loaded downward filter TC.
- * 5. Versioned v2 kernel-direct 4 ms telemetry push via ARM64 fentry trampoline.
+ * 5. Kernel-direct 4 ms telemetry from the thermal governor's typed tracepoint.
  */
 
 #include "scx_apple_clpc_vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
 #include <bpf/bpf_tracing.h>
 #include "scx_apple_clpc_common.h"
 
@@ -58,8 +59,14 @@ struct scx_apple_stats stats;
 /* Dynamic online CPU bitmask (64-bit) */
 static u64 online_mask = ~0ULL;
 
-/* Per-DSQ virtual time clocks (E, P, UTIL, BG) */
-static u64 dsq_vtime[4];
+/* Virtual time clocks of the E and P queues */
+static u64 dsq_vtime[2];
+
+/* When the utility and background queues last got a turn, or were empty */
+static u64 last_turn_ns[NR_SHARED_DSQS];
+
+/* Whether a CPU's last turn went to its pinned queue */
+static u8 pin_had_turn[SCX_APPLE_MAX_CPUS];
 
 /* Event-driven 10 ms timer for Mode 2 rotation + SFI window */
 struct rot_timer_elem {
@@ -91,7 +98,10 @@ struct task_ctx {
 	u32 util_ewma;		/* 0..1024 in P-core capacity units */
 	u8 task_class;		/* TASK_CLASS_{NORMAL,UTIL,BG} */
 	u8 wake_urgent;
+	u8 clock;		/* DSQ_E or DSQ_P while dsq_vtime is on its clock */
 };
+
+#define NO_CLOCK	0xff
 
 struct {
 	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
@@ -163,6 +173,24 @@ static __always_inline bool cpu_is_online(u32 cpu)
 static __always_inline bool vtime_before(u64 a, u64 b)
 {
 	return (s64)(a - b) < 0;
+}
+
+static __always_inline u32 task_weight(struct task_struct *p)
+{
+	u32 weight = p->scx.weight ? p->scx.weight : 100;
+
+	return weight < WEIGHT_MAX ? weight : WEIGHT_MAX;
+}
+
+/* A task only its current CPU can run, for good or until migrate_enable(). */
+static __always_inline bool task_is_pinned(struct task_struct *p)
+{
+	u32 disabled = p->migration_disabled;
+
+	/* Running this program disables migration of the current task once. */
+	if (disabled == 1 && bpf_get_current_task_btf() == p)
+		disabled = 0;
+	return p->nr_cpus_allowed == 1 || disabled;
 }
 
 static __always_inline u32 effective_util_mw(u64 now)
@@ -865,6 +893,7 @@ s32 BPF_STRUCT_OPS(apple_clpc_select_cpu, struct task_struct *p, s32 prev_cpu,
 	if (tctx) {
 		tctx->wake_ns = now;
 		tctx->wake_urgent = (wake_flags & SCX_WAKE_SYNC) ? 1 : 0;
+		tctx->clock = NO_CLOCK;
 	}
 
 	if (p->nr_cpus_allowed == 1) {
@@ -912,6 +941,14 @@ s32 BPF_STRUCT_OPS(apple_clpc_select_cpu, struct task_struct *p, s32 prev_cpu,
 	return prev_cpu;
 }
 
+/* Real-time order for queues that may wait long: lower weights yield, a little. */
+static __always_inline u64 task_deadline(struct task_struct *p, u64 now, u64 slice)
+{
+	u64 defer = slice * 100ULL / task_weight(p);
+
+	return now + (defer < DEADLINE_MAX_NS ? defer : DEADLINE_MAX_NS);
+}
+
 void BPF_STRUCT_OPS(apple_clpc_enqueue, struct task_struct *p, u64 enq_flags)
 {
 	struct task_ctx *tctx = get_task_ctx(p);
@@ -923,17 +960,32 @@ void BPF_STRUCT_OPS(apple_clpc_enqueue, struct task_struct *p, u64 enq_flags)
 	if (tctx)
 		tctx->enq_ns = now;
 
-	if (p->nr_cpus_allowed == 1) {
-		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, SLICE_E_NS, enq_flags);
-		__sync_fetch_and_add(&stats.nr_enq_local, 1);
+	if (task_is_pinned(p)) {
+		s32 cpu = scx_bpf_task_cpu(p);
+
+		/*
+		 * Kernel threads keep the CPU's own queue. User tasks there
+		 * would keep it from ever looking at the shared ones.
+		 */
+		if ((p->flags & PF_KTHREAD) || (enq_flags & SCX_ENQ_LAST) ||
+		    cpu < 0 || cpu >= SCX_APPLE_MAX_CPUS) {
+			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, SLICE_E_NS, enq_flags);
+			__sync_fetch_and_add(&stats.nr_enq_local, 1);
+			return;
+		}
+		scx_bpf_dsq_insert_vtime(p, DSQ_PIN_BASE + cpu, SLICE_E_NS,
+					 task_deadline(p, now, SLICE_E_NS), enq_flags);
+		__sync_fetch_and_add(&stats.nr_enq_pin, 1);
+		scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
 		return;
 	}
 
-	if (tctx && tctx->task_class == TASK_CLASS_BG) {
+	/* Off the E cores a utility or background task is only a P task. */
+	if (tctx && tctx->task_class == TASK_CLASS_BG && has_allowed_e(p)) {
 		dsq_id = DSQ_BG;
 		slice = SLICE_BG_NS;
 		__sync_fetch_and_add(&stats.nr_enq_bg, 1);
-	} else if (tctx && tctx->task_class == TASK_CLASS_UTIL) {
+	} else if (tctx && tctx->task_class == TASK_CLASS_UTIL && has_allowed_e(p)) {
 		dsq_id = DSQ_UTIL;
 		slice = SLICE_UTIL_NS;
 		__sync_fetch_and_add(&stats.nr_enq_util, 1);
@@ -951,18 +1003,35 @@ void BPF_STRUCT_OPS(apple_clpc_enqueue, struct task_struct *p, u64 enq_flags)
 		}
 	}
 
-	vtime = p->scx.dsq_vtime;
-	if (dsq_id < 4) {
-		u64 cur_vtime = dsq_vtime[dsq_id];
-		u64 min_vtime = cur_vtime > slice ? cur_vtime - slice : 0;
+	if (dsq_id == DSQ_E || dsq_id == DSQ_P) {
+		/*
+		 * The two clocks run at different rates, so a task's virtual
+		 * time means nothing on the other one. Keep it within a slice
+		 * of this queue's clock either way: no hoarded credit, and no
+		 * wait for the clock to reach a time from the other queue.
+		 */
+		u64 clock = dsq_vtime[dsq_id];
+		u64 min_vtime = clock > slice ? clock - slice : 0;
+		u64 max_vtime = clock + slice * 100ULL / task_weight(p);
 
-		if (vtime_before(vtime, min_vtime))
+		vtime = p->scx.dsq_vtime;
+		if (vtime_before(vtime, min_vtime) || (tctx && tctx->wake_urgent))
 			vtime = min_vtime;
-		if (tctx && tctx->wake_urgent) {
-			vtime = min_vtime;
-			tctx->wake_urgent = 0;
-		}
+		else if (vtime_before(max_vtime, vtime))
+			vtime = max_vtime;
+		p->scx.dsq_vtime = vtime;
+		if (tctx)
+			tctx->clock = dsq_id;
+	} else {
+		/* Real time, so a waiting task only ever moves forward. */
+		vtime = task_deadline(p, now, slice);
+		if (tctx)
+			tctx->clock = NO_CLOCK;
+		if (!scx_bpf_dsq_nr_queued(dsq_id))
+			last_turn_ns[dsq_id & 3] = now;
 	}
+	if (tctx)
+		tctx->wake_urgent = 0;
 
 	if (enq_flags & SCX_ENQ_LAST) {
 		s32 cur = scx_bpf_task_cpu(p);
@@ -1027,11 +1096,42 @@ void BPF_STRUCT_OPS(apple_clpc_enqueue, struct task_struct *p, u64 enq_flags)
 	}
 }
 
-void BPF_STRUCT_OPS(apple_clpc_dispatch, s32 cpu, struct task_struct *prev)
+/* Whether a queue that is waiting behind foreground work should go first now. */
+static __always_inline bool take_due_turn(u64 dsq_id, u64 turn_ns, u64 now)
 {
-	u64 now = bpf_ktime_get_ns();
-	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
+	s32 nr = scx_bpf_dsq_nr_queued(dsq_id);
+	u64 last = last_turn_ns[dsq_id & 3];
 
+	if (nr <= 0)
+		return false;
+	if (QUEUE_ROUND_NS / nr < turn_ns)
+		turn_ns = QUEUE_ROUND_NS / nr;
+	if (turn_ns < TURN_MIN_NS)
+		turn_ns = TURN_MIN_NS;
+	if (now < last + turn_ns)
+		return false;
+	/* One CPU takes it; the claim is given back if none of it can run here. */
+	if (!__sync_bool_compare_and_swap(&last_turn_ns[dsq_id & 3], last, now))
+		return false;
+	if (scx_bpf_dsq_move_to_local(dsq_id)) {
+		__sync_fetch_and_add(&stats.nr_turns, 1);
+		return true;
+	}
+	__sync_bool_compare_and_swap(&last_turn_ns[dsq_id & 3], now, last);
+	return false;
+}
+
+static __always_inline bool take_turn(u64 dsq_id, u64 now)
+{
+	if (!scx_bpf_dsq_move_to_local(dsq_id))
+		return false;
+	last_turn_ns[dsq_id & 3] = now;
+	return true;
+}
+
+/* Foreground queues first, then utility, then background. */
+static __always_inline bool dispatch_shared(s32 cpu, u64 now, bool util_ok, bool bg_ok)
+{
 	if (is_p_cpu(cpu)) {
 		if (rot_engaged && cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS) {
 			s32 idx = cpu_to_p_idx[(u32)cpu];
@@ -1045,39 +1145,59 @@ void BPF_STRUCT_OPS(apple_clpc_dispatch, s32 cpu, struct task_struct *prev)
 
 					if (c >= 0 && c != cpu) {
 						scx_bpf_kick_cpu(c, SCX_KICK_IDLE);
-						return;
+						return true;
 					}
 				}
 			}
 		}
 
-		if (scx_bpf_dsq_move_to_local(DSQ_P))
-			return;
-		if (scx_bpf_dsq_move_to_local(DSQ_E))
-			return;
-		if (effective_util_mw(now) >= util_tgt_cfg && stats.util_stage == 0) {
-			if (scx_bpf_dsq_move_to_local(DSQ_UTIL))
-				return;
-		}
-		if (effective_bg_mw(now) >= util_tgt_cfg && stats.bg_stage == 0) {
-			if (scx_bpf_dsq_move_to_local(DSQ_BG))
-				return;
-		}
-		return;
+		if (scx_bpf_dsq_move_to_local(DSQ_P) || scx_bpf_dsq_move_to_local(DSQ_E))
+			return true;
+		return (util_ok && take_turn(DSQ_UTIL, now)) || (bg_ok && take_turn(DSQ_BG, now));
 	}
 
 	if (scx_bpf_dsq_move_to_local(DSQ_E))
+		return true;
+	if ((util_ok && take_turn(DSQ_UTIL, now)) || (bg_ok && take_turn(DSQ_BG, now)))
+		return true;
+	return popcount_p_mask(p_running_mask) >= active_p_cap &&
+	       scx_bpf_dsq_move_to_local(DSQ_P);
+}
+
+void BPF_STRUCT_OPS(apple_clpc_dispatch, s32 cpu, struct task_struct *prev)
+{
+	u64 now = bpf_ktime_get_ns();
+	u32 util_tgt_cfg = cfg_util_target_mw ? cfg_util_target_mw : UTIL_STAGE1_MW;
+	bool util_ok, bg_ok, pin_first = false;
+
+	/* Where the power limiters let utility and background work run now. */
+	if (is_p_cpu(cpu)) {
+		util_ok = effective_util_mw(now) >= util_tgt_cfg && stats.util_stage == 0;
+		bg_ok = effective_bg_mw(now) >= util_tgt_cfg && stats.bg_stage == 0;
+	} else {
+		util_ok = !sfi_paused;
+		bg_ok = !bg_sfi_paused;
+	}
+
+	if (bg_ok && take_due_turn(DSQ_BG, BG_TURN_NS, now))
 		return;
-	if (!sfi_paused) {
-		if (scx_bpf_dsq_move_to_local(DSQ_UTIL))
+	if (util_ok && take_due_turn(DSQ_UTIL, UTIL_TURN_NS, now))
+		return;
+
+	/* Pinned tasks and the shared queues take turns. */
+	if (cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS) {
+		pin_first = !pin_had_turn[cpu];
+		if (pin_first && scx_bpf_dsq_move_to_local(DSQ_PIN_BASE + cpu)) {
+			pin_had_turn[cpu] = 1;
 			return;
+		}
+		pin_had_turn[cpu] = 0;
 	}
-	if (!bg_sfi_paused) {
-		if (scx_bpf_dsq_move_to_local(DSQ_BG))
-			return;
-	}
-	if (popcount_p_mask(p_running_mask) >= active_p_cap)
-		scx_bpf_dsq_move_to_local(DSQ_P);
+
+	if (dispatch_shared(cpu, now, util_ok, bg_ok))
+		return;
+	if (!pin_first && cpu >= 0 && cpu < SCX_APPLE_MAX_CPUS)
+		scx_bpf_dsq_move_to_local(DSQ_PIN_BASE + cpu);
 }
 
 void BPF_STRUCT_OPS(apple_clpc_running, struct task_struct *p)
@@ -1114,19 +1234,9 @@ void BPF_STRUCT_OPS(apple_clpc_running, struct task_struct *p)
 		arm_rot_timer();
 	}
 
-	if (tctx && tctx->task_class == TASK_CLASS_BG) {
-		if (vtime_before(dsq_vtime[DSQ_BG], p->scx.dsq_vtime))
-			dsq_vtime[DSQ_BG] = p->scx.dsq_vtime;
-	} else if (tctx && tctx->task_class == TASK_CLASS_UTIL) {
-		if (vtime_before(dsq_vtime[DSQ_UTIL], p->scx.dsq_vtime))
-			dsq_vtime[DSQ_UTIL] = p->scx.dsq_vtime;
-	} else if (is_p_cpu(cpu)) {
-		if (vtime_before(dsq_vtime[DSQ_P], p->scx.dsq_vtime))
-			dsq_vtime[DSQ_P] = p->scx.dsq_vtime;
-	} else {
-		if (vtime_before(dsq_vtime[DSQ_E], p->scx.dsq_vtime))
-			dsq_vtime[DSQ_E] = p->scx.dsq_vtime;
-	}
+	if (tctx && tctx->clock <= DSQ_P &&
+	    vtime_before(dsq_vtime[tctx->clock & 1], p->scx.dsq_vtime))
+		dsq_vtime[tctx->clock & 1] = p->scx.dsq_vtime;
 
 	util = tctx ? tctx->util_ewma : 256;
 	if (is_e_cpu(cpu) && e_cap > 0)
@@ -1169,12 +1279,11 @@ void BPF_STRUCT_OPS(apple_clpc_stopping, struct task_struct *p, bool runnable)
 	s32 cpu = scx_bpf_task_cpu(p);
 	u64 now = bpf_ktime_get_ns();
 	u64 delta = 0;
-	u32 weight = p->scx.weight ? p->scx.weight : 100;
 
 	if (tctx && tctx->start_ns && now > tctx->start_ns)
 		delta = now - tctx->start_ns;
 
-	p->scx.dsq_vtime += (delta * 100ULL) / weight;
+	p->scx.dsq_vtime += (delta * 100ULL) / task_weight(p);
 
 	if (tctx && delta > 0) {
 		u32 cap = is_p_cpu(cpu) ? p_cap : e_cap;
@@ -1345,7 +1454,7 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(apple_clpc_init)
 {
 	u32 key = 0;
 	struct rot_timer_elem *elem;
-	s32 ret;
+	s32 ret, cpu;
 
 	active_p_cap = nr_p_cpus;
 	ret = scx_bpf_create_dsq(DSQ_E, -1);
@@ -1360,6 +1469,13 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(apple_clpc_init)
 	ret = scx_bpf_create_dsq(DSQ_BG, -1);
 	if (ret)
 		return ret;
+	for (cpu = 0; cpu < SCX_APPLE_MAX_CPUS; cpu++) {
+		if (cpu >= nr_cpus)
+			break;
+		ret = scx_bpf_create_dsq(DSQ_PIN_BASE + cpu, -1);
+		if (ret)
+			return ret;
+	}
 
 	elem = bpf_map_lookup_elem(&timer_map, &key);
 	if (!elem)
@@ -1378,39 +1494,40 @@ void BPF_STRUCT_OPS(apple_clpc_exit, struct scx_exit_info *ei)
 }
 
 /*
- * Versioned v2 kernel-direct 4 ms telemetry push from apple_pmp_thermal.ko
- * via ARM64 fentry trampoline: zero userspace polling wakeups.
+ * The thermal governor's telemetry, straight from apple_pmp_thermal.ko's
+ * tracepoint after every power sample: no userspace polling wakeups.
  */
-SEC("?fentry/apple_pmp_sched_telem_push")
-int BPF_PROG(on_pmp_sched_telem, const void *data, u32 size)
+SEC("?tp_btf/apple_pmp_sched_telem_tp")
+int BPF_PROG(on_pmp_sched_telem, const struct apple_pmp_sched_telem *kt)
 {
-	struct scx_apple_kpush kp;
-	u32 i;
+	u32 pcore_mw[SCX_APPLE_MAX_P_CPUS] = {};
+	u32 i, nr, rec;
 
-	if (!data || size != sizeof(kp))
-		return 0;
-	if (bpf_probe_read_kernel(&kp, sizeof(kp), data) != 0)
-		return 0;
-	if (kp.version != SCX_APPLE_KPUSH_VERSION)
+	/* The verifier wants this of every module's tracepoint. */
+	if (!kt)
 		return 0;
 
-	telem.p_mw = kp.p_mw;
-	telem.e_mw = kp.e_mw;
-	telem.gpu_mw = kp.gpu_mw;
-	if (kp.pkg_mw > 0)
-		telem.pkg_mw = kp.pkg_mw;
-	if (kp.util_mw > 0)
-		telem.util_mw = kp.util_mw;
-	telem.bg_mw = kp.bg_mw;
-	telem.skin_mc = kp.skin_mc;
-	telem.rec_p_cores = (kp.rec_p_cores > 0 && kp.rec_p_cores <= nr_p_cpus) ?
-			    kp.rec_p_cores : nr_p_cpus;
-	telem.low_power = kp.low_power ? 1 : 0;
-	telem.high_e = kp.high_e ? 1 : 0;
+	nr = kt->nr_pcores;
+	rec = kt->rec_p_cores;
+	if (bpf_core_read(pcore_mw, sizeof(pcore_mw), &kt->pcore_mw))
+		return 0;
+
+	telem.p_mw = kt->p_mw;
+	telem.e_mw = kt->e_mw;
+	telem.gpu_mw = kt->gpu_mw;
+	if (kt->pkg_mw > 0)
+		telem.pkg_mw = kt->pkg_mw;
+	if (kt->util_mw > 0)
+		telem.util_mw = kt->util_mw;
+	telem.bg_mw = kt->bg_mw;
+	telem.skin_mc = kt->skin_mc;
+	telem.rec_p_cores = (rec > 0 && rec <= nr_p_cpus) ? rec : nr_p_cpus;
+	telem.low_power = kt->low_power ? 1 : 0;
+	telem.high_e = kt->high_e ? 1 : 0;
 	for (i = 0; i < SCX_APPLE_MAX_P_CPUS; i++) {
-		if (i >= kp.nr_pcores || i >= nr_p_cpus)
+		if (i >= nr || i >= nr_p_cpus)
 			break;
-		telem.pcore_mw[i] = kp.pcore_mw[i];
+		telem.pcore_mw[i] = pcore_mw[i];
 	}
 	telem.update_ns = bpf_ktime_get_ns();
 	stats.kern_push_active = 1;

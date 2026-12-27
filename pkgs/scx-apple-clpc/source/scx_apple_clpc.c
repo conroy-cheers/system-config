@@ -7,13 +7,15 @@
  *   (projected from live iBoot ADT) into BPF .rodata before verification
  * - Loads P-core Energy Model OPP power table from debugfs
  * - Populates utility/background cgroup IDs
- * - Feeds apple-pmp-thermal telemetry directly in-kernel at 4 ms via v2 fentry
- *   (zero userspace polling wakeups), with adaptive 50/10 Hz pread() fallback
+ * - Feeds apple-pmp-thermal telemetry directly in-kernel at 4 ms from its typed
+ *   tracepoint (zero userspace polling wakeups), with adaptive 50/10 Hz pread()
+ *   fallback
  * - Cleanly detaches back to EEVDF+EAS on SIGINT/SIGTERM
  */
 
 #define _GNU_SOURCE
 #include <bpf/bpf.h>
+#include <bpf/btf.h>
 #include <bpf/libbpf.h>
 #include <dirent.h>
 #include <errno.h>
@@ -413,32 +415,23 @@ static bool poll_telemetry(struct scx_apple_clpc_bpf *skel, struct telem_fds *fd
 	       (skel->bss->stats.bg_stage != 0);
 }
 
-static bool kernel_has_fentry_hook(const char *func_name)
+/* Whether the running thermal governor, module or built in, has the tracepoint. */
+static bool kernel_has_telem_tracepoint(void)
 {
-	static const char * const paths[] = {
-		"/sys/kernel/tracing/available_filter_functions",
-		"/sys/kernel/debug/tracing/available_filter_functions",
-	};
-	char line[256];
-	size_t len = strlen(func_name);
+	static const char type[] = "btf_trace_apple_pmp_sched_telem_tp";
+	struct btf *vmlinux = btf__load_vmlinux_btf();
+	struct btf *mod;
+	bool found;
 
-	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-		FILE *f = fopen(paths[i], "r");
-
-		if (!f)
-			continue;
-		while (fgets(line, sizeof(line), f)) {
-			if (strncmp(line, func_name, len) == 0 &&
-			    (line[len] == ' ' || line[len] == '\t' ||
-			     line[len] == '\n' || line[len] == '\0')) {
-				fclose(f);
-				return true;
-			}
-		}
-		fclose(f);
+	if (!vmlinux)
 		return false;
-	}
-	return false;
+	found = btf__find_by_name_kind(vmlinux, type, BTF_KIND_TYPEDEF) > 0;
+	mod = found ? NULL : btf__load_module_btf("apple_pmp_thermal", vmlinux);
+	if (mod)
+		found = btf__find_by_name_kind(mod, type, BTF_KIND_TYPEDEF) > 0;
+	btf__free(mod);
+	btf__free(vmlinux);
+	return found;
 }
 
 static void print_stats(const struct scx_apple_clpc_bpf *skel)
@@ -448,7 +441,7 @@ static void print_stats(const struct scx_apple_clpc_bpf *skel)
 	unsigned int np = skel->rodata->nr_p_cpus;
 
 	fprintf(stderr,
-		"scx_apple_clpc: p=%umW(est=%u) e=%umW pkg=%umW util=%umW(s%u:%u%%) bg=%umW(s%u:%u%%) rec_p=%u/%u rot=%u(pref=%#llx migr=%#llx evict=%llu xcl=%llu) kpush=%llu lat_b=%llu tmr=%llu enq(E=%llu P=%llu U=%llu B=%llu L=%llu) res_ms=[",
+		"scx_apple_clpc: p=%umW(est=%u) e=%umW pkg=%umW util=%umW(s%u:%u%%) bg=%umW(s%u:%u%%) rec_p=%u/%u rot=%u(pref=%#llx migr=%#llx evict=%llu xcl=%llu) kpush=%llu lat_b=%llu tmr=%llu enq(E=%llu P=%llu U=%llu B=%llu L=%llu pin=%llu) turns=%llu res_ms=[",
 		tm->p_mw, st->est_p_mw, tm->e_mw, tm->pkg_mw,
 		tm->util_mw, st->util_stage, st->util_effort / 10000U,
 		tm->bg_mw, st->bg_stage, st->bg_effort / 10000U,
@@ -460,7 +453,7 @@ static void print_stats(const struct scx_apple_clpc_bpf *skel)
 		st->nr_kern_pushes,
 		st->nr_lat_boosts, st->nr_timer_ticks,
 		st->nr_enq_e, st->nr_enq_p, st->nr_enq_util, st->nr_enq_bg,
-		st->nr_enq_local);
+		st->nr_enq_local, st->nr_enq_pin, st->nr_turns);
 	for (unsigned int i = 0; i < np && i < SCX_APPLE_MAX_P_CPUS; i++)
 		fprintf(stderr, "%s%llu", i ? "," : "",
 			st->p_residency_ns[i] / 1000000ULL);
@@ -471,7 +464,7 @@ int main(int argc, char **argv)
 {
 	struct scx_apple_clpc_bpf *skel = NULL;
 	struct bpf_link *link = NULL;
-	struct bpf_link *fentry_link = NULL;
+	struct bpf_link *telem_link = NULL;
 	unsigned int stats_interval_s = 0;
 	bool want_kpush;
 	int opt, err;
@@ -502,13 +495,13 @@ int main(int argc, char **argv)
 	load_topology(skel);
 	load_policy_cfg(skel);
 
-	want_kpush = kernel_has_fentry_hook("apple_pmp_sched_telem_push");
+	want_kpush = kernel_has_telem_tracepoint();
 	bpf_program__set_autoload(skel->progs.on_pmp_sched_telem, want_kpush);
 
 	err = scx_apple_clpc_bpf__load(skel);
 	if (err && want_kpush) {
 		fprintf(stderr,
-			"scx_apple_clpc: fentry push load failed (%d), falling back to userspace pread()\n",
+			"scx_apple_clpc: telemetry tracepoint load failed (%d), falling back to userspace pread()\n",
 			err);
 		scx_apple_clpc_bpf__destroy(skel);
 		skel = scx_apple_clpc_bpf__open();
@@ -535,10 +528,10 @@ int main(int argc, char **argv)
 	active = poll_telemetry(skel, &fds);
 
 	if (want_kpush) {
-		fentry_link = bpf_program__attach(skel->progs.on_pmp_sched_telem);
-		if (!fentry_link) {
+		telem_link = bpf_program__attach(skel->progs.on_pmp_sched_telem);
+		if (!telem_link) {
 			fprintf(stderr,
-				"scx_apple_clpc: fentry attach failed (%s), using userspace pread()\n",
+				"scx_apple_clpc: telemetry tracepoint attach failed (%s), using userspace pread()\n",
 				strerror(errno));
 			want_kpush = false;
 		}
@@ -554,7 +547,7 @@ int main(int argc, char **argv)
 
 	fprintf(stderr,
 		"scx_apple_clpc: attached (AppleCLPC Mode 2 + SMC 0x0c02/0x0c03 limiters, %s)\n",
-		fentry_link ? "kernel-direct 4 ms v2 fentry push active" :
+		telem_link ? "kernel-direct 4 ms telemetry tracepoint active" :
 			      "adaptive 50/10 Hz pread telemetry");
 
 	last_cg_ns = monotonic_ns();
@@ -563,7 +556,7 @@ int main(int argc, char **argv)
 	while (!exit_req && !skel->bss->stats.exited) {
 		unsigned long long now_ns;
 
-		if (fentry_link) {
+		if (telem_link) {
 			usleep(1000000);
 			now_ns = monotonic_ns();
 			if (!skel->bss->telem.update_ns ||
@@ -599,7 +592,7 @@ cleanup:
 		close(fds.power_status_fd);
 	if (fds.profile_fd >= 0)
 		close(fds.profile_fd);
-	bpf_link__destroy(fentry_link);
+	bpf_link__destroy(telem_link);
 	bpf_link__destroy(link);
 	scx_apple_clpc_bpf__destroy(skel);
 	return err ? 1 : 0;
