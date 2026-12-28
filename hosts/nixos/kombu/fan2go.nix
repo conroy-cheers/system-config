@@ -21,6 +21,10 @@ in
             platform = "it8613-isa-*";
             rpmChannel = 3;
           };
+          # IT8613E lacks FEAT_FANCTL_ONOFF, so the it87 driver reports
+          # pwm_enable = 0 ("disabled") whenever pwm == 255, making fan2go
+          # 0.16.x complain that PWM mode is stuck to 0.
+          maxPwm = 254;
           curve = "intake_gpu_curve";
         }
         {
@@ -29,6 +33,7 @@ in
             platform = "it8613-isa-*";
             rpmChannel = 2;
           };
+          maxPwm = 254;
           curve = "intake_cpu_curve";
         }
       ];

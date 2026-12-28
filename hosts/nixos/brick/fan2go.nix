@@ -5,33 +5,59 @@
 }:
 let
   fan2go' = pkgs.fan2go.override { enableNVML = pkgs.config.cudaSupport; };
+  flock = lib.getExe' pkgs.util-linux "flock";
+  date = lib.getExe' pkgs.coreutils "date";
+  mktemp = lib.getExe' pkgs.coreutils "mktemp";
+  clcLockFile = "/run/clc-liquidctl.lock";
+  clcStatusCache = "/run/clc-status.json";
 
   getClcData = pkgs.writeShellScript "get-clc-data" ''
+    set -euo pipefail
+
     if [ "$#" -ne 2 ]; then
-        echo "Usage: $0 <key> <multiplier>"
-        echo "Example: $0 'Liquid temperature' 1"
-        exit 1
+      echo "Usage: $0 <key> <multiplier>" >&2
+      echo "Example: $0 'Liquid temperature' 1" >&2
+      exit 1
     fi
 
     key="$1"
     multiplier="$2"
+    cache="${clcStatusCache}"
+    cache_ts="${clcStatusCache}.ts"
+    cache_ttl_ms=900
 
-    ${lib.getExe pkgs.liquidctl} --match EVGA status --json \
-      | ${lib.getExe pkgs.jq} -r --arg k "$key" --argjson m "$multiplier" '
+    {
+      ${flock} 9
+
+      now_ms="$(${date} +%s%3N)"
+      cached_ms=0
+      if [[ -s "$cache" && -r "$cache_ts" ]]; then
+        cached_ms="$(< "$cache_ts")"
+      fi
+
+      if ! [[ "$cached_ms" =~ ^[0-9]+$ ]] || ((now_ms - cached_ms >= cache_ttl_ms)); then
+        tmp="$(${mktemp} "${clcStatusCache}.XXXXXX")"
+        trap 'rm -f "$tmp"' EXIT
+        ${lib.getExe pkgs.liquidctl} --match EVGA status --json > "$tmp"
+        mv -f "$tmp" "$cache"
+        trap - EXIT
+        printf '%s\n' "$now_ms" > "$cache_ts"
+      fi
+
+      ${lib.getExe pkgs.jq} -er --arg k "$key" --argjson m "$multiplier" '
         .[0].status[]
         | select(.key==$k)
         | (.value * $m | floor)
-    '
+      ' "$cache"
+    } 9>"${clcLockFile}"
   '';
 
   getClcFanRpm = pkgs.writeShellScript "get-clc-fan-rpm" ''
-    # cursed sleep so fan2go doesn't try to read fan RPM and liquid temp simultaneously
-    sleep 0.1
-    ${getClcData} "Fan speed" 1
+    exec ${getClcData} "Fan speed" 1
   '';
 
   getClcLiquidTemp = pkgs.writeShellScript "get-clc-liquid-temp" ''
-    ${getClcData} "Liquid temperature" "1000"
+    exec ${getClcData} "Liquid temperature" "1000"
   '';
 
   getGpuFanPwm = pkgs.writeShellScript "get-gpu-fan-pwm" ''
@@ -58,48 +84,61 @@ let
   '';
 
   liquidcfgInit = pkgs.writeShellScript "liquidcfg-init" ''
-    set -o pipefail
+    set -euo pipefail
 
-    if output="$(${lib.getExe pkgs.liquidctl} --match EVGA initialize 2>&1)"; then
-      printf '%s\n' "$output"
-      exit 0
-    fi
+    {
+      ${flock} 9
 
-    printf '%s\n' "$output" >&2
+      if output="$(${lib.getExe pkgs.liquidctl} --match EVGA initialize 2>&1)"; then
+        printf '%s\n' "$output"
+        exit 0
+      fi
 
-    if printf '%s\n' "$output" | ${lib.getExe pkgs.gnugrep} -qi 'resource busy'; then
-      echo "liquidcfg: EVGA device already busy, treating initialize as already satisfied" >&2
-      exit 0
-    fi
+      printf '%s\n' "$output" >&2
 
-    exit 1
+      if printf '%s\n' "$output" | ${lib.getExe pkgs.gnugrep} -qi 'resource busy'; then
+        echo "liquidcfg: EVGA device already busy, treating initialize as already satisfied" >&2
+        exit 0
+      fi
+
+      exit 1
+    } 9>"${clcLockFile}"
   '';
 
   clcFanSpeed = pkgs.writeShellScript "clc-fan-speed" ''
+    set -euo pipefail
+
     STATE_FILE="/run/clc-fan-speed"
     DEFAULT_SPEED=15
 
     get_last_speed() {
-        if [[ -f "$STATE_FILE" ]]; then
-            cat "$STATE_FILE"
-        else
-            echo "$DEFAULT_SPEED"
-        fi
+      if [[ -f "$STATE_FILE" ]]; then
+        cat "$STATE_FILE"
+      else
+        echo "$DEFAULT_SPEED"
+      fi
     }
 
     if [[ $# -eq 0 ]]; then
-        get_last_speed
-        exit 0
+      get_last_speed
+      exit 0
     fi
 
     SPEED="$1"
     if ! [[ "$SPEED" =~ ^[0-9]+$ ]] || ((SPEED < 0 || SPEED > 100)); then
-        echo "Error: fan speed must be in range 0-100" >&2
-        exit 1
+      echo "Error: fan speed must be in range 0-100" >&2
+      exit 1
     fi
 
-    ${lib.getExe pkgs.liquidctl} --match EVGA set fan speed "$SPEED"
-    echo "$SPEED" > "$STATE_FILE"
+    {
+      ${flock} 9
+      ${lib.getExe pkgs.liquidctl} --match EVGA set fan speed "$SPEED"
+      tmp="$(${mktemp} "''${STATE_FILE}.XXXXXX")"
+      trap 'rm -f "$tmp"' EXIT
+      printf '%s\n' "$SPEED" > "$tmp"
+      mv -f "$tmp" "$STATE_FILE"
+      trap - EXIT
+    } 9>"${clcLockFile}"
   '';
 in
 {
@@ -129,15 +168,11 @@ in
             platform = "it8613-isa-*";
             rpmChannel = 2;
           };
+          # IT8613E lacks FEAT_FANCTL_ONOFF, so the it87 driver reports
+          # pwm_enable = 0 ("disabled") whenever pwm == 255, making fan2go
+          # 0.16.x complain that PWM mode is stuck to 0.
+          maxPwm = 254;
           curve = "exhaust_top_curve";
-        }
-        {
-          id = "intake_bottom";
-          hwmon = {
-            platform = "it8613-isa-*";
-            rpmChannel = 3;
-          };
-          curve = "intake_bottom_curve";
         }
         {
           id = "clc_intake_side";
@@ -157,13 +192,6 @@ in
         }
       ];
       sensors = [
-        {
-          id = "gpu_temp";
-          hwmon = {
-            platform = "amdgpu-*-*";
-            index = 1;
-          };
-        }
         {
           id = "gpu_fan_pwm";
           cmd = {
@@ -193,17 +221,6 @@ in
               { "30" = 5; }
               { "40" = 50; }
               { "65" = 255; }
-            ];
-          };
-        }
-        {
-          id = "intake_bottom_curve";
-          linear = {
-            sensor = "gpu_temp";
-            steps = [
-              { "30" = 0; }
-              { "40" = 50; }
-              { "80" = 200; }
             ];
           };
         }
