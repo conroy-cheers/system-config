@@ -53,6 +53,7 @@ stdenv.mkDerivation {
 
     substituteInPlace Makefile \
       --replace-fail 'CFLAGS := -Werror -Wall' 'CFLAGS := -Wall' \
+      --replace-fail '-std=c++17' '-std=c++20' \
       --replace-fail 'CFLAGS += -I$(LIBDATACHANNEL_PATH)/include' 'CFLAGS += -I${libdatachannel.dev}/include' \
       --replace-fail 'CFLAGS += -I$(LIBDATACHANNEL_PATH)/deps/json/include' 'CFLAGS += -I${nlohmann_json}/include' \
       --replace-fail 'LDLIBS += -L$(LIBDATACHANNEL_PATH)/build -ldatachannel-static' 'LDLIBS += -ldatachannel' \
@@ -60,6 +61,16 @@ stdenv.mkDerivation {
       --replace-fail 'LDLIBS += -L$(LIBDATACHANNEL_PATH)/build/deps/libsrtp -lsrtp2' "" \
       --replace-fail 'LDLIBS += -L$(LIBDATACHANNEL_PATH)/build/deps/libjuice -ljuice-static' "" \
       --replace-fail 'camera-streamer: $(LIBDATACHANNEL_PATH)/build/libdatachannel-static.a' 'camera-streamer:'
+
+    substituteInPlace device/libcamera/device.cc \
+      --replace-fail \
+        'dev->libcamera->controls.set(libcamera::controls::FrameDurationLimits, libcamera::Span<const int64_t, 2>({ frame_time, frame_time }));' \
+        'const int64_t frame_limits[2] = { frame_time, frame_time }; dev->libcamera->controls.set(libcamera::controls::FrameDurationLimits, std::span<const int64_t, 2>(frame_limits));'
+
+    substituteInPlace device/libcamera/options.cc \
+      --replace-fail \
+        'control_value.set<libcamera::Span<T> >(items);' \
+        'control_value.set<std::span<T> >(items);'
 
     substituteInPlace output/webrtc/webrtc.cc \
       --replace-fail \
