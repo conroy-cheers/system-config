@@ -150,6 +150,7 @@
         modulesNameNew = "darwin";
       };
       home-manager = { };
+      openwrt = { };
       flake = { };
     };
 

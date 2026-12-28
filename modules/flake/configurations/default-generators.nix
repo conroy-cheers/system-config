@@ -268,16 +268,208 @@ let
     {
       meta,
       configuration,
+      extraModules ? [ ],
     }:
     let
+      evalHost =
+        targetPkgs:
+        let
+          evaluated = lib.evalModules {
+            modules = [
+              "${inputs.dewclaw}/openwrt"
+              {
+                openwrt.${meta.hostname} = {
+                  imports = [
+                    {
+                      _module.args = {
+                        inherit inputs meta;
+                      };
+                    }
+                  ]
+                  ++ extraModules
+                  ++ [
+                    configuration
+                  ];
+                };
+              }
+            ];
+            specialArgs = {
+              pkgs = targetPkgs;
+            };
+          };
+        in
+        lib.asserts.checkAssertWarn evaluated.config.assertions evaluated.config.warnings
+          evaluated.config.openwrt.${meta.hostname};
+
       pkgs = pkgsFor { inherit (meta) system nixpkgs; };
+      hostCfg = evalHost pkgs;
+
       profiles = inputs.openwrt-imagebuilder.lib.profiles {
         inherit pkgs;
         inherit (meta) release;
       };
-      openwrtConfig = profiles.identifyProfile meta.profile // configuration { inherit pkgs lib; };
+      firmware = inputs.openwrt-imagebuilder.lib.build (
+        profiles.identifyProfile meta.profile
+        // {
+          inherit (hostCfg.firmware)
+            packages
+            disabledServices
+            extraImageName
+            rootFsPartSize
+            ;
+          files = hostCfg.build.firmwareFiles;
+        }
+      );
+
+      sshOpts =
+        extraConfig:
+        lib.escapeShellArgs (
+          lib.mapAttrsToList
+            (
+              arg: val:
+              "-o${arg}=${
+                if val == true then
+                  "yes"
+                else if val == false then
+                  "no"
+                else
+                  toString val
+              }"
+            )
+            (
+              {
+                User = hostCfg.deploy.user;
+              }
+              // hostCfg.deploy.sshConfig
+              // extraConfig
+            )
+        );
+
+      flash = pkgs.writeShellApplication {
+        name = "flash-${meta.hostname}";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.openssh
+          pkgs.util-linux
+        ];
+        text = ''
+          usage() {
+            cat <<EOF
+          usage: $(basename "$0") [options]
+          Flash ${meta.hostname} (${meta.profile}, OpenWrt ${meta.release}) via sysupgrade.
+
+          options:
+            -h, --help                  Show this help
+            -t, --target <host>         Override target host (default: ${hostCfg.deploy.host})
+            -n, --clean                 Wipe overlay configuration (sysupgrade -n)
+            -y, --yes                   Skip confirmation prompt
+                --dry-run               Upload, verify sha256, and run sysupgrade -T only
+                --no-host-key-checking  Disable SSH host key checking
+          EOF
+          }
+
+          TARGET_HOST=${lib.escapeShellArg hostCfg.deploy.host}
+          CLEAN=false
+          ASSUME_YES=false
+          DRY_RUN=false
+          NO_HOST_KEY_CHECKING=false
+
+          TEMP="$(getopt -o "ht:ny" -l "help,target:,clean,yes,dry-run,no-host-key-checking" -n "$0" -- "$@")"
+          eval set -- "$TEMP"
+          while true; do
+            case "$1" in
+              -h|--help) usage; exit 0 ;;
+              -t|--target) TARGET_HOST="$2"; shift 2 ;;
+              -n|--clean) CLEAN=true; shift ;;
+              -y|--yes) ASSUME_YES=true; shift ;;
+              --dry-run) DRY_RUN=true; shift ;;
+              --no-host-key-checking) NO_HOST_KEY_CHECKING=true; shift ;;
+              --) shift; break ;;
+              *) echo "Unexpected argument: $1" >&2; exit 2 ;;
+            esac
+          done
+
+          shopt -s nullglob
+          images=(${firmware}/*-sysupgrade.bin ${firmware}/*-sysupgrade.img.gz)
+          shopt -u nullglob
+          if (( ''${#images[@]} != 1 )); then
+            echo "Expected exactly 1 sysupgrade image in ${firmware}, found ''${#images[@]}:" >&2
+            printf '  %s\n' "''${images[@]}" >&2
+            exit 1
+          fi
+          IMAGE="''${images[0]}"
+          LOCAL_SHA="$(sha256sum "$IMAGE" | awk '{print $1}')"
+
+          SSH_EXTRA=()
+          if $NO_HOST_KEY_CHECKING; then
+            SSH_EXTRA=(-oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null)
+          fi
+
+          run_ssh() {
+            ssh ${sshOpts { }} "''${SSH_EXTRA[@]}" "$TARGET_HOST" "$@"
+          }
+
+          run_scp() {
+            scp -Op ${sshOpts { }} "''${SSH_EXTRA[@]}" "$@"
+          }
+
+          echo "Image:  $(basename "$IMAGE")"
+          echo "SHA256: $LOCAL_SHA"
+          echo "Target: ${hostCfg.deploy.user}@$TARGET_HOST"
+          if $CLEAN; then
+            echo "Mode:   clean flash (sysupgrade -n; run deploy-${meta.hostname} after reboot)"
+          else
+            echo "Mode:   upgrade keeping overlay config (sysupgrade)"
+          fi
+
+          echo "Uploading image to $TARGET_HOST:/tmp/sysupgrade.bin ..."
+          run_scp "$IMAGE" "$TARGET_HOST:/tmp/sysupgrade.bin"
+
+          REMOTE_SHA="$(run_ssh 'sha256sum /tmp/sysupgrade.bin' | awk '{print $1}')"
+          if [[ "$REMOTE_SHA" != "$LOCAL_SHA" ]]; then
+            echo "SHA256 mismatch! local=$LOCAL_SHA remote=$REMOTE_SHA" >&2
+            run_ssh 'rm -f /tmp/sysupgrade.bin' || true
+            exit 1
+          fi
+          echo "SHA256 verified on target."
+
+          echo "Validating image with sysupgrade -T ..."
+          run_ssh 'sysupgrade -T /tmp/sysupgrade.bin'
+
+          if $DRY_RUN; then
+            echo "Dry run passed; removing /tmp/sysupgrade.bin."
+            run_ssh 'rm -f /tmp/sysupgrade.bin'
+            exit 0
+          fi
+
+          if ! $ASSUME_YES; then
+            read -r -p "Proceed with flashing $TARGET_HOST? [y/N] " reply
+            case "$reply" in
+              [yY]|[yY][eE][sS]) ;;
+              *)
+                echo "Aborted; removing /tmp/sysupgrade.bin."
+                run_ssh 'rm -f /tmp/sysupgrade.bin'
+                exit 1
+                ;;
+            esac
+          fi
+
+          SYSUPGRADE_ARGS=()
+          if $CLEAN; then
+            SYSUPGRADE_ARGS+=(-n)
+          fi
+
+          echo "Starting sysupgrade (SSH will disconnect as the router reboots) ..."
+          run_ssh "sysupgrade ''${SYSUPGRADE_ARGS[*]} /tmp/sysupgrade.bin" || true
+        '';
+      };
     in
-    inputs.openwrt-imagebuilder.lib.build openwrtConfig;
+    {
+      config = hostCfg;
+      inherit firmware flash;
+      deploy = hostCfg.build.deploy;
+      mkDeploy = targetPkgs: (evalHost targetPkgs).build.deploy;
+    };
 in
 {
   auto.configurations.configurationTypes = lib.mkDefault {
@@ -466,45 +658,75 @@ in
         }
       );
     };
-    # openwrt = {
-    #   predicate = (
-    #     { meta, configurationFiles, ... }:
-    #     and [
-    #       meta.enable
-    #       (hasNixFiles [ "configuration.nix" ] configurationFiles)
-    #     ]
-    #   );
-    #   metaModule =
-    #     { lib, metaModules, ... }:
-    #     {
-    #       imports = [
-    #         metaModules.enable
-    #         metaModules.system
-    #       ];
+    openwrt = {
+      predicate = (
+        { meta, configurationFiles, ... }:
+        and [
+          meta.enable
+          (hasNixFiles [ "configuration.nix" ] configurationFiles)
+        ]
+      );
+      metaModule =
+        { lib, metaModules, ... }:
+        {
+          imports = [
+            metaModules.enable
+            metaModules.system
+            metaModules.hostname
+            metaModules.nixpkgs
+            metaModules.pubkey
+          ];
 
-    #       options =
-    #         let
-    #           inherit (lib)
-    #             mkOption
-    #             types
-    #             ;
-    #         in
-    #         {
-    #           release = mkOption {
-    #             type = types.str;
-    #           };
-    #           profile = mkOption {
-    #             type = types.str;
-    #           };
-    #         };
-    #     };
-    #   mkHost = (
-    #     { meta, configurationFiles, ... }:
-    #     mkOpenwrt {
-    #       inherit meta;
-    #       configuration = configurationFiles."configuration.nix".content;
-    #     }
-    #   );
-    # };
+          options =
+            let
+              inherit (lib)
+                mkOption
+                types
+                ;
+            in
+            {
+              release = mkOption {
+                type = types.str;
+                description = "OpenWrt release version (must exist in openwrt-imagebuilder cache)";
+              };
+              profile = mkOption {
+                type = types.str;
+                description = "OpenWrt hardware profile name (e.g. glinet_gl-mt6000)";
+              };
+            };
+        };
+      mkHost = (
+        { meta, configurationFiles, ... }:
+        mkOpenwrt {
+          inherit meta;
+          configuration = configurationFiles."configuration.nix".content;
+          extraModules = builtins.attrValues config.flake.openwrtModules;
+        }
+      );
+    };
   };
+
+  perSystem =
+    { pkgs, system, ... }:
+    let
+      openwrtHosts = config.auto.configurations.configurationTypes.openwrt.result or { };
+    in
+    {
+      apps = lib.concatMapAttrs (
+        host:
+        { configuration, meta, ... }:
+        {
+          "deploy-${host}" = {
+            type = "app";
+            program = "${configuration.mkDeploy pkgs.default}/bin/deploy-${meta.hostname}";
+          };
+        }
+        // lib.optionalAttrs (system == meta.system) {
+          "flash-${host}" = {
+            type = "app";
+            program = "${configuration.flash}/bin/flash-${meta.hostname}";
+          };
+        }
+      ) openwrtHosts;
+    };
 }
