@@ -664,16 +664,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798350493,
-        "narHash": "sha256-dHRTPfz50H4qseSw1gZd5mVJBdvCZdS3BFPV/t2yrnE=",
+        "lastModified": 1798419052,
+        "narHash": "sha256-PT3UeX9IG2C0Ene3Y6zt8nrihwtEaJ2wUnf22MttKGQ=",
         "owner": "conroy-cheers",
         "repo": "deckard-hexagon",
-        "rev": "48088bd217deb48a4750f13d43250463cc4b044c",
+        "rev": "314a23773b9f1ebeb8222942e4f7952403a740c5",
         "type": "github"
       },
       "original": {
         "owner": "conroy-cheers",
-        "ref": "cdsp-executor",
+        "ref": "main",
         "repo": "deckard-hexagon",
         "type": "github"
       }
@@ -4483,11 +4483,11 @@
         "preservation": "preservation"
       },
       "locked": {
-        "lastModified": 1798352398,
-        "narHash": "sha256-ZL0bkk5P9jr9FeaMfONPUmMVgU9rLIUPHKqic+wIzDk=",
+        "lastModified": 1798426058,
+        "narHash": "sha256-F0MHPi6s1DdIu1ah+TkSzalLkRNOYWg/X35hrMJrPP0=",
         "owner": "conroy-cheers",
         "repo": "steam-frame-nixos",
-        "rev": "4553af06682a8037472feeea43981d9cf65db593",
+        "rev": "755ecbd3d126b13cb9b1a11611d9cafc37150575",
         "type": "github"
       },
       "original": {
