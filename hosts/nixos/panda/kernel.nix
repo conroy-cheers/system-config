@@ -40,7 +40,16 @@ in
   }
   // (args.argsOverride or { })
 )).overrideAttrs
-  {
+  (old: {
+    # glibc 2.44 ships Linux 6.18+ UAPI headers (asm/sigcontext.h, asm/ptrace.h)
+    # that reference __u128, which Linux 6.12's shadowing tools/include headers lack.
+    postPatch = (old.postPatch or "") + ''
+      for header in tools/include/linux/types.h tools/include/uapi/linux/types.h; do
+        substituteInPlace "$header" \
+          --replace-fail 'typedef __u16 __bitwise __le16;' \
+            $'#ifdef __SIZEOF_INT128__\ntypedef __signed__ __int128 __s128 __attribute__((aligned(16)));\ntypedef unsigned __int128 __u128 __attribute__((aligned(16)));\n#endif\n\ntypedef __u16 __bitwise __le16;'
+      done
+    '';
     postConfigure = ''
       sed -i $buildRoot/.config -e 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=""/'
       sed -i $buildRoot/include/config/auto.conf -e 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=""/'
@@ -60,4 +69,4 @@ in
       copyDTB bcm2710-rpi-cm3.dtb bcm2837-rpi-cm3.dtb
       copyDTB bcm2711-rpi-4-b.dtb bcm2838-rpi-4-b.dtb
     '';
-  }
+  })

@@ -35,11 +35,19 @@ in
       networking.interfaces.wlan0.useDHCP = true;
       networking.dhcpcd.extraConfig = ''
         interface end0
-        hostname panda-eth
+        hostname panda
 
         interface wlan0
-        hostname panda
+        hostname panda-wifi
       '';
+
+      # Prevent ARP flux when both end0 (via flint2 relayd) and wlan0 share the
+      # same LAN subnet; otherwise end0 answers ARPs for wlan0's IP and relayd
+      # proxies it back, causing dhcpcd ARP-defence loops.
+      boot.kernel.sysctl = {
+        "net.ipv4.conf.all.arp_ignore" = 1;
+        "net.ipv4.conf.all.arp_announce" = 2;
+      };
 
       networking.wireless = {
         enable = true;
