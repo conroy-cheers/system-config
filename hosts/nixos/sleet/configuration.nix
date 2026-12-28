@@ -267,7 +267,35 @@ in
 
   systemd.tmpfiles.rules = [
     "d /var/lib/.wotbox-snapshots 0700 root root - -"
+    "d /var/lib/pancakeslicer 0750 65532 65532 - -"
   ];
+
+  virtualisation.podman.enable = true;
+  virtualisation.oci-containers = {
+    backend = "podman";
+    containers.pancakeslicer = {
+      autoStart = true;
+      image = "ghcr.io/zimengxiong/pancakeslicer:0.6.0";
+      volumes = [
+        "/var/lib/pancakeslicer:/data"
+      ];
+      environment = {
+        ORCA_WEB_ALLOWED_HOSTS = "slicer.home.conroycheers.me";
+        ORCA_WEB_LISTEN = "${config.corncheese-server._meta.topology.serviceListenAddress "pancakeslicer" "127.0.0.1"}:6868";
+        ORCA_WEB_MAX_JOBS = "4";
+        ORCA_WEB_PRINTER_NETWORK = "lan";
+        ORCA_WEB_TRUSTED_PROXIES = "${config.corncheese-server._meta.topology.hostAddress "snow"}/32";
+        PANCAKE_STAGE_CACHE_MAX_MB = "4096";
+        TZ = "Australia/Melbourne";
+      };
+      extraOptions = [
+        "--network=host"
+        "--cap-drop=ALL"
+        "--security-opt=no-new-privileges:true"
+        "--memory=16g"
+      ];
+    };
+  };
 
   services.icloud-mail-mcp = {
     enable = true;

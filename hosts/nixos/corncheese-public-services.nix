@@ -124,6 +124,14 @@ in
         backend.url = "http://127.0.0.1:8765";
       };
     };
+    pancakeslicer = {
+      endpoint = endpointFor "pancakeslicer" 6868;
+      route = {
+        host = "slicer.home.conroycheers.me";
+        auth.mode = "forwardAuth";
+        auth.policy = "one_factor";
+      };
+    };
     wotbox = {
       endpoint = endpointFor "wotbox" 8780;
       route = {
