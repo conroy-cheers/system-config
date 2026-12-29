@@ -354,6 +354,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Provisional: tracks the performance branch until it is merged. Keep its own
+    # nixpkgs, which the tested Wine and data builds come from.
+    ista.url = "github:conroy-cheers/ista/go-fast-mode";
+
     solidcraft = {
       url = "github:tangency-labs/solidcraft";
       inputs.nixpkgs.follows = "nixpkgs";

@@ -150,6 +150,9 @@ in
       mechanical = {
         enable = lib.mkEnableOption "corncheese mechanical suite";
       };
+      automotive = {
+        enable = lib.mkEnableOption "corncheese automotive suite";
+      };
       audio = {
         enable = lib.mkEnableOption "corncheese audio suite";
       };
@@ -753,6 +756,11 @@ in
         (lib.optionals cfg.mechanical.enable [
           prusa-slicer
           pkgs.flakePackages.solidcraft.default
+        ])
+        # BMW's data may not be redistributed. Hydra builds whole host systems, so
+        # enabling this on a host it builds could put ISTA in the binary cache.
+        (lib.optionals (cfg.automotive.enable && stdenv.hostPlatform.isLinux) [
+          inputs.ista.packages.${stdenv.hostPlatform.system}.bmw-ista
         ])
         (lib.optionals cfg.audio.enable [ ardour ])
         (lib.optionals cfg.jetbrains.enable [
